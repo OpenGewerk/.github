@@ -14,7 +14,8 @@ name: Security-Review
 # Claude Code reviews the head of the pull request and gives its report as its
 # last answer. A second job, which the agent never sees, posts the report as a
 # review (changes requested with findings, approved without, and for a pull
-# request from outside or of a bot never more than a comment) and completes
+# request from outside or of a bot a comment where a member would be
+# approved: never an approval) and completes
 # the check run PR-Security-Review on that head; pull_request_target attaches
 # the checks of its jobs to the base branch, so a check run made for the head
 # is the one result both triggers can give. A check run and not a commit
@@ -733,7 +734,7 @@ jobs:
               reviewThreads(first: 50, after: $cursor) {
                 pageInfo { hasNextPage endCursor }
                 nodes { isResolved isOutdated path line startLine originalLine
-                  comments(first: 50) { nodes { author { login } authorAssociation body } } } } } } }'''
+                  comments(first: 100) { totalCount nodes { author { login } authorAssociation body } } } } } } }'''
 
 
           def api(*args):
@@ -807,6 +808,9 @@ jobs:
                                           for reply in comments[1:]
                                           if reply.get('authorAssociation') in MEMBERS
                                           and (reply.get('author') or {}).get('login') != 'github-actions'],
+                              # More than a hundred comments: the later replies
+                              # are missing here, and the agent is told so.
+                              'replies_complete': thread['comments'].get('totalCount', 0) <= len(comments),
                           })
                       if not found['pageInfo']['hasNextPage']:
                           break
@@ -1356,7 +1360,8 @@ jobs:
             schließt. Sie sagen, was der PR leisten soll; Teil 2 misst den Code daran.
           - `threads.json`: die offenen Threads, die frühere Läufe dieses Reviews am PR angelegt haben,
             je mit Schlüssel, Stelle, Text und den Antworten von Mitgliedern. Eine leere Liste heißt:
-            keine offenen.
+            keine offenen. Steht bei einem Thread `"replies_complete": false`, fehlen spätere
+            Antworten; einen solchen Thread ziehst du nicht wegen einer Antwort zurück.
           - `triage.md`: was semgrep und gitleaks in den geänderten Dateien melden, Geheimnisse
             geschwärzt. Ein Treffer ist eine Hypothese für Phase 1, kein Befund. Einen Treffer an einer
             Zeile, die der PR ändert, schließt du im Ledger ab, mit Grund.
@@ -1881,6 +1886,7 @@ jobs:
           prompt="$RUNNER_TEMP/prompt.md"
           output="$RUNNER_TEMP/claude.jsonl"
           run_settings="$settings"
+          limit=()
           account=()
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
@@ -1893,7 +1899,7 @@ jobs:
               npm_config_store_dir="$cache/pnpm-store" \
               XDG_CACHE_HOME="$cache/xdg" \
               "$@" \
-              claude -p --safe-mode --setting-sources user --strict-mcp-config --no-session-persistence \
+              "${limit[@]}" claude -p --safe-mode --setting-sources user --strict-mcp-config --no-session-persistence \
                 --settings "$run_settings" \
                 --model "$REVIEW_MODEL" --permission-mode dontAsk \
                 --output-format stream-json --verbose \
@@ -1964,11 +1970,16 @@ jobs:
           # checkout. It reads with the account that answered and gets Read,
           # Grep and Glob alone, with no shell and so no sandbox, and only
           # inside that copy.
-          elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-head" ]; then
+          # It must not cost the public review its time: it runs only while the
+          # step is younger than 50 minutes and for ten at most, so that the
+          # job, which allows 75, still parses and publishes the report.
+          elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-head" ] \
+            && [ "$SECONDS" -lt 3000 ]; then
             fetch_token
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
             output="$RUNNER_TEMP/claude-alerts.jsonl"
+            limit=(timeout 600)
             run_settings='{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
             # As the review by reading alone runs: no scrub, which guards only
             # what a shell would start.
@@ -2162,10 +2173,14 @@ jobs:
                           continue
                       start = number(entry.get('start_line'))
                       suggestion = entry.get('suggestion')
+                      # A range given but not valid: the comment stays, the
+                      # suggestion goes, since it would replace other lines.
+                      if entry.get('start_line') is not None and not (start and start < line):
+                          start, suggestion = None, None
                       threads['new'].append({
                           'file': path,
                           'line': line,
-                          'start_line': start if start and start < line else None,
+                          'start_line': start,
                           'kind': ' '.join(text(entry.get('kind'), 40).split()),
                           'severity': ' '.join(text(entry.get('severity'), 40).split()),
                           'title': title,
@@ -2198,6 +2213,14 @@ jobs:
               body = body[:leftover[0].start()].rstrip()
               doubts.append('Der Bericht enthielt die Marke eines privaten Blocks an anderer Stelle; '
                             'der Teil ab dort ist nicht öffentlich.')
+              # A block for threads taken from after such a marker may be the
+              # rest of a private block that was never closed: private as well.
+              if threads_block is not None:
+                  for offset in range(0, len(threads_block), 4000):
+                      private.append({'file': '', 'line': 1, 'title': 'Threads nach privater Marke verworfen, Inhalt ungeprüft',
+                                      'severity': 'medium', 'description': threads_block[offset:offset + 4000]})
+                  threads = {'new': [], 'known': []}
+                  threads_unreadable = True
           # The threads are public as well: one with a marker of the private
           # block in it goes private as a whole, the way the report would. Each
           # text as it stands; serialised, a line break between the two parts
@@ -2269,8 +2292,10 @@ jobs:
       # so that a later run can close it alone: an analysis of a category
       # with fewer results marks the alerts it leaves out as fixed. An alert
       # the review of a member reports fixed in the base is closed that way
-      # at once; one that this pull request fixes stays open until the first
-      # review after its merge sees the fix in the base. Alerts uploaded
+      # at once, while that base is still the tip of the branch; one that
+      # this pull request fixes stays open until the first review after its
+      # merge sees the fix in the base. A finding with the place and title of
+      # an open alert is not uploaded twice. Alerts uploaded
       # before 02.12.2026 share one category per pull request; closing one of
       # them uploads the others of that category again, as GitHub lists them.
       # Should the upload fail, the public report still goes out, and the
@@ -2354,9 +2379,14 @@ jobs:
           checked = load('private', 'alerts.json')
           known = load('review-state', 'alerts.json')
           runs = []
-          # A finding at a place where an open alert of this review already
-          # stands is no new alert: found again in a later run, it would be one
-          # more for the same thing. Unreadable, every finding goes up.
+          # A finding with the place and the title of an open alert of this
+          # review is no new alert: found again in a later run, it would be one
+          # more for the same thing. Another finding at the same place stays,
+          # and unreadable alerts leave every finding as it is.
+          def same(title):
+              return ' '.join((title or 'Befund').split()).casefold()
+
+
           standing = set()
           if findings:
               done = gh('--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts?tool_name=PR-Security-Review'
@@ -2364,10 +2394,11 @@ jobs:
               if done.returncode == 0:
                   for alert in (alert for page in json.loads(done.stdout) for alert in page):
                       place = (alert.get('most_recent_instance') or {}).get('location') or {}
-                      standing.add((place.get('path') or '', place.get('start_line') or 1))
+                      standing.add((place.get('path') or '', place.get('start_line') or 1,
+                                    same((alert.get('rule') or {}).get('description'))))
           again = 0
           for index, entry in enumerate(findings, 1):
-              if ((entry.get('file') or 'README.md'), line_of(entry.get('line'))) in standing:
+              if ((entry.get('file') or 'README.md'), line_of(entry.get('line')), same(entry.get('title'))) in standing:
                   again += 1
                   continue
               name = f'{key}-{index}'
@@ -2381,16 +2412,15 @@ jobs:
                   'line': entry.get('line'),
               }]))
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
-          # Fixed in the base the head was cut from; closed only if the branch
-          # has not touched the file of the alert since, a revert among it.
+          # Fixed in the base the head was cut from; closed only while that is
+          # still the tip of the branch. A fix may sit in another file than the
+          # alert, and a later commit may have reverted it; a review cut from
+          # the newer tip closes the alert then.
           if fixed:
-              done = gh(f'repos/{repository}/compare/{os.environ["BASE_SHA"]}...{base_ref}', '--jq', '[.files[].filename]')
-              touched = set(json.loads(done.stdout)) if done.returncode == 0 else None
-              kept = {alert['number'] for alert in known if alert['number'] in fixed
-                      and (touched is None or alert['file'] in touched)}
-              if kept:
-                  print(f'{len(kept)} behobene bleiben offen, bis ein Lauf ihre Datei auf dem aktuellen Stand der Basis sieht.')
-              fixed -= kept
+              done = gh(f'repos/{repository}/git/ref/heads/{base_ref}', '--jq', '.object.sha')
+              if done.returncode != 0 or done.stdout.strip() != os.environ['BASE_SHA']:
+                  print(f'{len(fixed)} behobene bleiben offen, bis ein Lauf auf dem aktuellen Stand der Basis sie sieht.')
+                  fixed = set()
           for category in sorted({alert['category'] for alert in known if alert['number'] in fixed and alert['category']}):
               runs.append(analysis(category, [{
                   'rule': alert['rule'],
@@ -2481,6 +2511,7 @@ jobs:
           import re
           import subprocess
           import sys
+          import time
 
           repository = os.environ['GITHUB_REPOSITORY']
           owner, name = repository.split('/')
@@ -2512,11 +2543,18 @@ jobs:
               data = {'status': 'completed', 'conclusion': conclusion, 'details_url': target,
                       'output': {'title': title, 'summary': f'{title} [Review]({target}), [Lauf]({run_url})'}}
               check = os.environ.get('CHECK_RUN', '')
-              if check.isdigit():
-                  done = api(['--method', 'PATCH', f'repos/{repository}/check-runs/{check}'], data)
-              else:
-                  done = api(['--method', 'POST', f'repos/{repository}/check-runs'],
-                             {**data, 'name': os.environ['CHECK_NAME'], 'head_sha': sha})
+              # Three tries against the same check: one refused call must not
+              # leave it running for good, and none of them posts anything again.
+              for attempt in range(3):
+                  if attempt:
+                      time.sleep(10)
+                  if check.isdigit():
+                      done = api(['--method', 'PATCH', f'repos/{repository}/check-runs/{check}'], data)
+                  else:
+                      done = api(['--method', 'POST', f'repos/{repository}/check-runs'],
+                                 {**data, 'name': os.environ['CHECK_NAME'], 'head_sha': sha})
+                  if done.returncode == 0:
+                      break
               if done.returncode != 0:
                   print(f'Die Prüfung ließ sich nicht abschließen: {failure(done)}')
                   sys.exit(1)
@@ -2602,6 +2640,11 @@ jobs:
                   if done.returncode != 0:
                       print(f'::warning::Antwort an einen Thread scheiterte, er bleibt offen: {failure(done)}')
                       continue
+                  # And once more between reply and closing: a push in between
+                  # leaves the thread open with the reply, for the next run.
+                  if not head_is_current():
+                      print('Der PR hat inzwischen einen neueren Head, die übrigen Threads bleiben offen.')
+                      break
                   done = api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + RESOLVE])
                   if done.returncode != 0:
                       print(f'::warning::Ein Thread ließ sich nicht schließen: {failure(done)}')
@@ -2625,6 +2668,8 @@ jobs:
               notes.append('Die privaten Befunde ließen sich nicht ablegen, siehe Lauf.')
           if notes and result == 'clean':
               result = 'unclear'
+              # The last lines say what counts, as the parser writes them.
+              report = re.sub(r'\nREVIEW_RESULT: clean\n(\s*REVIEW_COMPLETE\s*)\Z', r'\nREVIEW_RESULT: unclear\n\1', report)
 
           if os.environ['TRUSTED'] == 'true':
               mode = 'Review mit Shell in der Sandbox.'
