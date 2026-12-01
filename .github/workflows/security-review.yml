@@ -244,7 +244,7 @@ jobs:
       # only Read, Grep and Glob, so settings, hooks, skills and MCP servers of
       # the fork are never loaded. The maintainer accepted this on 10.11.2026.
       - name: Head des Pull Requests auschecken
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
@@ -915,7 +915,7 @@ jobs:
           fi
 
       - name: Node einrichten
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
 
@@ -1186,6 +1186,10 @@ jobs:
               (cd pr && cp --parents -- "$file" "$triage/src/")
             fi
           done < "$triage/files"
+          # An empty one of our own: without any, semgrep skips its own list of
+          # folders (tests, build, vendor and more), and the copy holds only
+          # files the pull request changed.
+          : > "$triage/src/.semgrepignore"
           # MSYS_NO_PATHCONV keeps Git Bash from rewriting the paths of the
           # container in the local run of the review; it means nothing here.
           MSYS_NO_PATHCONV=1 docker run --rm -v "$triage/src:/src:ro" -w /src "$semgrep_image" \
@@ -2188,8 +2192,11 @@ jobs:
                       suggestion = entry.get('suggestion')
                       # A range given but not valid: the comment stays, the
                       # suggestion goes, since it would replace other lines.
-                      if entry.get('start_line') is not None and not (start and start < line):
+                      if entry.get('start_line') is not None and not (start and start <= line):
                           start, suggestion = None, None
+                      # The same line twice is that line alone.
+                      if start == line:
+                          start = None
                       threads['new'].append({
                           'file': path,
                           'line': line,
@@ -2425,7 +2432,9 @@ jobs:
                                     same((alert.get('rule') or {}).get('description'))))
           again = 0
           for index, entry in enumerate(findings, 1):
-              if ((entry.get('file') or 'README.md'), line_of(entry.get('line')), same(entry.get('title'))) in standing:
+              # Only a finding with a place of its own: a stand-in without one
+              # (an unreadable block, say) always goes up.
+              if entry.get('file') and (entry['file'], line_of(entry.get('line')), same(entry.get('title'))) in standing:
                   again += 1
                   continue
               name = f'{key}-{index}'
@@ -2486,7 +2495,7 @@ jobs:
           PYTHON
 
       - name: Ergebnis weitergeben
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: security-review
           path: ${{ runner.temp }}/result
@@ -2502,7 +2511,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Ergebnis holen
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: security-review
