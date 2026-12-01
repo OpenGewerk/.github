@@ -281,7 +281,8 @@ jobs:
           # What git takes for binary, by a NUL byte in the first 8000 bytes or
           # by an attribute of the base, shows only as "Binary files differ", a
           # source file that Node runs all the same included (#58). Each such
-          # file whose ending names no binary format gets its diff as text in
+          # file that is no binary format (by its ending and the signature its
+          # blob starts with) gets its diff as text in
           # binary.patch, each NUL byte there written as U+2400: in diff.patch
           # one would make a search skip the whole file. Where the head still
           # holds a NUL byte in it, it gets a line in binary-files.txt, which
@@ -294,6 +295,7 @@ jobs:
           BASE="$base_sha" python3 -I - <<'PYTHON'
           import json
           import os
+          import re
           import subprocess
 
           def one_line(name):
@@ -304,18 +306,78 @@ jobs:
                              for character in str(name))
 
 
-          BINARY = (
-              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
-              '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
-              '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
-              '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
-              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
-              '.jks', '.keystore', '.gpg',
-          )
+          # The binary formats a file may be named for, each with what its blob
+          # starts with: alternatives of (offset, bytes), all of one alternative
+          # at once. A file with such an ending but without its signature is
+          # text under a binary name and is read as text; None marks a format
+          # without one (brotli). This block stands alike in the steps for the
+          # diff, the pin and the submodules.
+          ZIP = (((0, b'PK\x03\x04'),), ((0, b'PK\x05\x06'),))
+          DER = tuple(((0, b'\x30' + length),) for length in (b'\x80', b'\x81', b'\x82', b'\x83'))
+          OLE = (((0, b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'),),)
+          MOVIE = tuple(((4, box),) for box in (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip'))
+          SIGNATURES = {
+              '.png': (((0, b'\x89PNG\r\n\x1a\n'),),), '.jpg': (((0, b'\xff\xd8\xff'),),),
+              '.jpeg': (((0, b'\xff\xd8\xff'),),), '.gif': (((0, b'GIF87a'),), ((0, b'GIF89a'),)),
+              '.webp': (((0, b'RIFF'), (8, b'WEBP')),), '.avif': (((4, b'ftyp'),),), '.heic': (((4, b'ftyp'),),),
+              '.ico': (((0, b'\x00\x00\x01\x00'),), ((0, b'\x00\x00\x02\x00'),)), '.bmp': (((0, b'BM'),),),
+              '.tif': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)), '.tiff': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)),
+              '.pdf': (((0, b'%PDF-'),),), '.zip': ZIP, '.jar': ZIP, '.xlsx': ZIP, '.docx': ZIP, '.pptx': ZIP,
+              '.odt': ZIP, '.ods': ZIP, '.gz': (((0, b'\x1f\x8b'),),), '.tgz': (((0, b'\x1f\x8b'),),),
+              '.bz2': (((0, b'BZh'),),), '.xz': (((0, b'\xfd7zXZ\x00'),),), '.7z': (((0, b"7z\xbc\xaf'\x1c"),),),
+              '.br': None, '.zst': (((0, b'\x28\xb5\x2f\xfd'),),), '.tar': (((257, b'ustar'),),),
+              '.rar': (((0, b'Rar!\x1a\x07'),),), '.wasm': (((0, b'\x00asm'),),), '.woff': (((0, b'wOFF'),),),
+              '.woff2': (((0, b'wOF2'),),), '.ttf': (((0, b'\x00\x01\x00\x00'),), ((0, b'true'),)),
+              '.otf': (((0, b'OTTO'),), ((0, b'\x00\x01\x00\x00'),)), '.eot': (((34, b'LP'),),),
+              '.mp3': (((0, b'ID3'),), ((0, b'\xff\xfb'),), ((0, b'\xff\xf3'),), ((0, b'\xff\xf2'),),
+                       ((0, b'\xff\xfa'),)),
+              '.mp4': MOVIE, '.m4a': MOVIE, '.mov': MOVIE, '.ogg': (((0, b'OggS'),),),
+              '.wav': (((0, b'RIFF'), (8, b'WAVE')),), '.webm': (((0, b'\x1aE\xdf\xa3'),),),
+              '.xls': OLE, '.doc': OLE, '.ppt': OLE, '.sqlite': (((0, b'SQLite format 3\x00'),),),
+              '.sqlite3': (((0, b'SQLite format 3\x00'),),), '.db': (((0, b'SQLite format 3\x00'),),),
+              '.p12': DER, '.pfx': DER, '.der': DER, '.cer': DER, '.icc': (((36, b'acsp'),),),
+              '.icm': (((36, b'acsp'),),), '.mo': (((0, b'\xde\x12\x04\x95'),), ((0, b'\x95\x04\x12\xde'),)),
+              '.jks': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.keystore': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.gpg': tuple(((0, bytes([value])),) for value in range(0x80, 0x100)),
+          }
+
+
+          def binary_format(name, data):
+              """Whether a file is of the binary format its ending names: the ending is one, and its
+              blob, where there is one, starts as that format does."""
+              ending = next((ending for ending in SIGNATURES if name.lower().endswith(ending)), None)
+              if ending is None:
+                  return False
+              if data is None or SIGNATURES[ending] is None:
+                  return True
+              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                         for alternative in SIGNATURES[ending])
+
+
+          def text_sections(data, limit=262144):
+              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              to limit bytes, and whether more followed. A signature alone does not make a file that
+              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              found, size = [], 0
+              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+                  run = match.group()
+                  if size + len(run) > limit:
+                      found.append(run[:max(limit - size, 0)])
+                      return b'\n'.join(found), True
+                  found.append(run)
+                  size += len(run) + 1
+              return b'\n'.join(found), False
+          def head_blob(path):
+              """The blob of a path at the head; None for a path gone from it."""
+              shown = subprocess.run(['git', 'cat-file', 'blob', 'HEAD:' + os.fsdecode(path)], capture_output=True)
+              return shown.stdout if shown.returncode == 0 else None
+
+
           temp = os.environ['RUNNER_TEMP']
           with open(os.path.join(temp, 'numstat'), 'rb') as handle:
               parts = handle.read().split(b'\0')
-          found, index, before = [], 0, {}
+          found, formats, index, before = [], [], 0, {}
           while index < len(parts):
               entry = parts[index]
               index += 1
@@ -327,9 +389,12 @@ jobs:
                   path = parts[index + 1] if index + 1 < len(parts) else b''
                   before[path] = parts[index]
                   index += 2
-              name = path.decode('utf-8', 'surrogateescape')
-              if added == b'-' and deleted == b'-' and path and not name.lower().endswith(BINARY):
-                  found.append(path)
+              if added == b'-' and deleted == b'-' and path:
+                  blob = head_blob(path)
+                  if not binary_format(os.fsdecode(path), blob):
+                      found.append(path)
+                  elif blob is not None:
+                      formats.append(path)
           base = os.environ['BASE']
           texts = []
           for path in found:
@@ -342,12 +407,21 @@ jobs:
           if texts:
               with open(os.path.join('.security-review', 'binary.patch'), 'wb') as handle:
                   handle.write(b''.join(texts))
+          sections = []
+          for path in formats:
+              text, cut = text_sections(head_blob(path) or b'')
+              if text:
+                  note = ' (gekürzt, die Datei hält mehr Text)' if cut else ''
+                  sections.append(f'== {one_line(os.fsdecode(path))}{note}'.encode('utf-8') + b'\n' + text + b'\n\n')
+          if sections:
+              with open(os.path.join('.security-review', 'binary-text.txt'), 'wb') as handle:
+                  handle.write(b''.join(sections))
 
 
-          def nul_at_head(path):
-              """Whether the blob at the head holds a NUL byte; a path gone from it holds none."""
-              shown = subprocess.run(['git', 'cat-file', 'blob', 'HEAD:' + os.fsdecode(path)], capture_output=True)
-              return shown.returncode == 0 and b'\0' in shown.stdout
+          def listed_nul(path):
+              """Whether a changed file is no binary format and holds a NUL byte at the head."""
+              blob = head_blob(path)
+              return blob is not None and b'\0' in blob and not binary_format(os.fsdecode(path), blob)
 
 
           # Every changed file, not only those git took for binary: a NUL byte
@@ -356,8 +430,7 @@ jobs:
           changed = subprocess.run(['git', '-c', 'core.quotePath=false', 'diff', '--ignore-submodules=none',
                                     '--name-only', '--diff-filter=d', '-z', base, 'HEAD'],
                                    capture_output=True, check=True).stdout.split(b'\0')
-          listed = [path for path in dict.fromkeys(found + [path for path in changed if path])
-                    if not os.fsdecode(path).lower().endswith(BINARY) and nul_at_head(path)]
+          listed = [path for path in dict.fromkeys(found + [path for path in changed if path]) if listed_nul(path)]
           if listed:
               with open(os.path.join('.security-review', 'binary-files.txt'), 'wb') as handle:
                   handle.write(''.join(one_line(os.fsdecode(path)) + chr(10) for path in listed).encode('utf-8'))
@@ -500,42 +573,121 @@ jobs:
                                     text=True, encoding='utf-8', errors='replace')
 
           # As for the diff of the pull request (#58): what git takes for
-          # binary, by a NUL byte or an attribute, shows as text where its
-          # ending names no binary format, no NUL byte stands raw in the text
-          # (one would make a search skip the file), and every changed file of
-          # that kind that holds a NUL byte in the newer commit is named.
-          BINARY = (
-              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
-              '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
-              '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
-              '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
-              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
-              '.jks', '.keystore', '.gpg',
-          )
+          # binary, by a NUL byte or an attribute, shows as text where it is no
+          # binary format by ending and signature, the text a file of a binary
+          # format holds stands after the diff, no NUL byte stands raw in the
+          # text (one would make a search skip the file), and every changed
+          # file of the first kind that holds a NUL byte in the newer commit is
+          # named.
+          # The binary formats a file may be named for, each with what its blob
+          # starts with: alternatives of (offset, bytes), all of one alternative
+          # at once. A file with such an ending but without its signature is
+          # text under a binary name and is read as text; None marks a format
+          # without one (brotli). This block stands alike in the steps for the
+          # diff, the pin and the submodules.
+          ZIP = (((0, b'PK\x03\x04'),), ((0, b'PK\x05\x06'),))
+          DER = tuple(((0, b'\x30' + length),) for length in (b'\x80', b'\x81', b'\x82', b'\x83'))
+          OLE = (((0, b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'),),)
+          MOVIE = tuple(((4, box),) for box in (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip'))
+          SIGNATURES = {
+              '.png': (((0, b'\x89PNG\r\n\x1a\n'),),), '.jpg': (((0, b'\xff\xd8\xff'),),),
+              '.jpeg': (((0, b'\xff\xd8\xff'),),), '.gif': (((0, b'GIF87a'),), ((0, b'GIF89a'),)),
+              '.webp': (((0, b'RIFF'), (8, b'WEBP')),), '.avif': (((4, b'ftyp'),),), '.heic': (((4, b'ftyp'),),),
+              '.ico': (((0, b'\x00\x00\x01\x00'),), ((0, b'\x00\x00\x02\x00'),)), '.bmp': (((0, b'BM'),),),
+              '.tif': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)), '.tiff': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)),
+              '.pdf': (((0, b'%PDF-'),),), '.zip': ZIP, '.jar': ZIP, '.xlsx': ZIP, '.docx': ZIP, '.pptx': ZIP,
+              '.odt': ZIP, '.ods': ZIP, '.gz': (((0, b'\x1f\x8b'),),), '.tgz': (((0, b'\x1f\x8b'),),),
+              '.bz2': (((0, b'BZh'),),), '.xz': (((0, b'\xfd7zXZ\x00'),),), '.7z': (((0, b"7z\xbc\xaf'\x1c"),),),
+              '.br': None, '.zst': (((0, b'\x28\xb5\x2f\xfd'),),), '.tar': (((257, b'ustar'),),),
+              '.rar': (((0, b'Rar!\x1a\x07'),),), '.wasm': (((0, b'\x00asm'),),), '.woff': (((0, b'wOFF'),),),
+              '.woff2': (((0, b'wOF2'),),), '.ttf': (((0, b'\x00\x01\x00\x00'),), ((0, b'true'),)),
+              '.otf': (((0, b'OTTO'),), ((0, b'\x00\x01\x00\x00'),)), '.eot': (((34, b'LP'),),),
+              '.mp3': (((0, b'ID3'),), ((0, b'\xff\xfb'),), ((0, b'\xff\xf3'),), ((0, b'\xff\xf2'),),
+                       ((0, b'\xff\xfa'),)),
+              '.mp4': MOVIE, '.m4a': MOVIE, '.mov': MOVIE, '.ogg': (((0, b'OggS'),),),
+              '.wav': (((0, b'RIFF'), (8, b'WAVE')),), '.webm': (((0, b'\x1aE\xdf\xa3'),),),
+              '.xls': OLE, '.doc': OLE, '.ppt': OLE, '.sqlite': (((0, b'SQLite format 3\x00'),),),
+              '.sqlite3': (((0, b'SQLite format 3\x00'),),), '.db': (((0, b'SQLite format 3\x00'),),),
+              '.p12': DER, '.pfx': DER, '.der': DER, '.cer': DER, '.icc': (((36, b'acsp'),),),
+              '.icm': (((36, b'acsp'),),), '.mo': (((0, b'\xde\x12\x04\x95'),), ((0, b'\x95\x04\x12\xde'),)),
+              '.jks': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.keystore': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.gpg': tuple(((0, bytes([value])),) for value in range(0x80, 0x100)),
+          }
 
 
-          def readable(git, old, new, *paths):
-              """The diff from old to new as text, and the files of it with a NUL byte in new."""
-              scope = ['--', *(':(literal)' + path for path in paths)] if paths else []
-              text = git('diff', old, new, *scope).stdout
-              parts, index, extra = git('diff', '--numstat', '-z', old, new, *scope).stdout.split(chr(0)), 0, []
+          def binary_format(name, data):
+              """Whether a file is of the binary format its ending names: the ending is one, and its
+              blob, where there is one, starts as that format does."""
+              ending = next((ending for ending in SIGNATURES if name.lower().endswith(ending)), None)
+              if ending is None:
+                  return False
+              if data is None or SIGNATURES[ending] is None:
+                  return True
+              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                         for alternative in SIGNATURES[ending])
+
+
+          def text_sections(data, limit=262144):
+              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              to limit bytes, and whether more followed. A signature alone does not make a file that
+              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              found, size = [], 0
+              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+                  run = match.group()
+                  if size + len(run) > limit:
+                      found.append(run[:max(limit - size, 0)])
+                      return b'\n'.join(found), True
+                  found.append(run)
+                  size += len(run) + 1
+              return b'\n'.join(found), False
+
+
+          def readable(repository, old, new, *paths):
+              """The diff from old to new as text, and the files of it with a NUL byte in new. Names stay
+              bytes until they are shown: text mode would turn a CR in one into LF."""
+              def raw(*args):
+                  return subprocess.run(['git', '-C', repository, *args], capture_output=True).stdout
+
+              def spec(name):
+                  return b':(literal)' + name
+
+              def blob(name):
+                  shown = subprocess.run(['git', '-C', repository, 'cat-file', 'blob', new.encode('ascii') + b':' + name],
+                                         capture_output=True)
+                  return shown.stdout if shown.returncode == 0 else None
+
+              scope = [b'--', *(spec(os.fsencode(path)) for path in paths)] if paths else []
+              text = raw('diff', old, new, *scope)
+              parts, index, extra = raw('diff', '--numstat', '-z', old, new, *scope).split(b'\0'), 0, []
               while index < len(parts):
                   entry = parts[index]
                   index += 1
                   if not entry:
                       continue
-                  added, deleted, name = (entry.split(chr(9), 2) + ['', ''])[:3]
+                  added, deleted, name = (entry.split(b'\t', 2) + [b'', b''])[:3]
                   names = [name]
                   if not name:
                       names = [part for part in parts[index:index + 2] if part]
                       index += 2
-                  if added == deleted == '-' and names and not names[-1].lower().endswith(BINARY):
-                      extra.append(git('diff', '--text', old, new, '--',
-                                       *(':(literal)' + part for part in names)).stdout)
-              changed = git('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).stdout.split(chr(0))
-              nul = [name for name in changed if name and not name.lower().endswith(BINARY)
-                     and chr(0) in git('cat-file', 'blob', f'{new}:{name}').stdout]
-              return (text + ''.join(extra)).replace(chr(0), chr(0x2400)), nul
+                  if added == deleted == b'-' and names:
+                      data = blob(names[-1])
+                      if not binary_format(os.fsdecode(names[-1]), data):
+                          extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
+                      elif data is not None:
+                          sections, cut = text_sections(data)
+                          if sections:
+                              note = ', gekürzt, die Datei hält mehr Text' if cut else ''
+                              extra.append(f'{chr(10)}# Textstellen aus {os.fsdecode(names[-1])!r} (Binärformat{note}){chr(10)}'
+                                           .encode('utf-8') + sections + b'\n')
+              changed = raw('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).split(b'\0')
+              nul = []
+              for name in (name for name in changed if name):
+                  data = blob(name)
+                  if data is not None and b'\0' in data and not binary_format(os.fsdecode(name), data):
+                      nul.append(os.fsdecode(name))
+              combined = (text + b''.join(extra)).replace(b'\0', chr(0x2400).encode('utf-8'))
+              return combined.decode('utf-8', 'replace'), nul
 
 
 
@@ -589,7 +741,7 @@ jobs:
                   added = git('log', '--format=%h %s', f'{base}..{sha}').stdout.strip()
                   dropped = git('log', '--format=%h %s', f'{sha}..{base}').stdout.strip()
                   files = git('diff', '--stat', base, sha).stdout.strip()
-                  diff, _ = readable(git, base, sha, workflow)
+                  diff, _ = readable(clone, base, sha, workflow)
                   lines += ['', f'### Commits von {base[:7]} bis {sha[:7]}', '', '```', added or '(keine)', '```']
                   if dropped:
                       lines += ['', '### Commits, die mit dem neuen Pin wegfallen', '', '```', dropped, '```']
@@ -674,42 +826,121 @@ jobs:
 
 
           # As for the diff of the pull request (#58): what git takes for
-          # binary, by a NUL byte or an attribute, shows as text where its
-          # ending names no binary format, no NUL byte stands raw in the text
-          # (one would make a search skip the file), and every changed file of
-          # that kind that holds a NUL byte in the newer commit is named.
-          BINARY = (
-              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
-              '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
-              '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
-              '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
-              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
-              '.jks', '.keystore', '.gpg',
-          )
+          # binary, by a NUL byte or an attribute, shows as text where it is no
+          # binary format by ending and signature, the text a file of a binary
+          # format holds stands after the diff, no NUL byte stands raw in the
+          # text (one would make a search skip the file), and every changed
+          # file of the first kind that holds a NUL byte in the newer commit is
+          # named.
+          # The binary formats a file may be named for, each with what its blob
+          # starts with: alternatives of (offset, bytes), all of one alternative
+          # at once. A file with such an ending but without its signature is
+          # text under a binary name and is read as text; None marks a format
+          # without one (brotli). This block stands alike in the steps for the
+          # diff, the pin and the submodules.
+          ZIP = (((0, b'PK\x03\x04'),), ((0, b'PK\x05\x06'),))
+          DER = tuple(((0, b'\x30' + length),) for length in (b'\x80', b'\x81', b'\x82', b'\x83'))
+          OLE = (((0, b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'),),)
+          MOVIE = tuple(((4, box),) for box in (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip'))
+          SIGNATURES = {
+              '.png': (((0, b'\x89PNG\r\n\x1a\n'),),), '.jpg': (((0, b'\xff\xd8\xff'),),),
+              '.jpeg': (((0, b'\xff\xd8\xff'),),), '.gif': (((0, b'GIF87a'),), ((0, b'GIF89a'),)),
+              '.webp': (((0, b'RIFF'), (8, b'WEBP')),), '.avif': (((4, b'ftyp'),),), '.heic': (((4, b'ftyp'),),),
+              '.ico': (((0, b'\x00\x00\x01\x00'),), ((0, b'\x00\x00\x02\x00'),)), '.bmp': (((0, b'BM'),),),
+              '.tif': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)), '.tiff': (((0, b'II*\x00'),), ((0, b'MM\x00*'),)),
+              '.pdf': (((0, b'%PDF-'),),), '.zip': ZIP, '.jar': ZIP, '.xlsx': ZIP, '.docx': ZIP, '.pptx': ZIP,
+              '.odt': ZIP, '.ods': ZIP, '.gz': (((0, b'\x1f\x8b'),),), '.tgz': (((0, b'\x1f\x8b'),),),
+              '.bz2': (((0, b'BZh'),),), '.xz': (((0, b'\xfd7zXZ\x00'),),), '.7z': (((0, b"7z\xbc\xaf'\x1c"),),),
+              '.br': None, '.zst': (((0, b'\x28\xb5\x2f\xfd'),),), '.tar': (((257, b'ustar'),),),
+              '.rar': (((0, b'Rar!\x1a\x07'),),), '.wasm': (((0, b'\x00asm'),),), '.woff': (((0, b'wOFF'),),),
+              '.woff2': (((0, b'wOF2'),),), '.ttf': (((0, b'\x00\x01\x00\x00'),), ((0, b'true'),)),
+              '.otf': (((0, b'OTTO'),), ((0, b'\x00\x01\x00\x00'),)), '.eot': (((34, b'LP'),),),
+              '.mp3': (((0, b'ID3'),), ((0, b'\xff\xfb'),), ((0, b'\xff\xf3'),), ((0, b'\xff\xf2'),),
+                       ((0, b'\xff\xfa'),)),
+              '.mp4': MOVIE, '.m4a': MOVIE, '.mov': MOVIE, '.ogg': (((0, b'OggS'),),),
+              '.wav': (((0, b'RIFF'), (8, b'WAVE')),), '.webm': (((0, b'\x1aE\xdf\xa3'),),),
+              '.xls': OLE, '.doc': OLE, '.ppt': OLE, '.sqlite': (((0, b'SQLite format 3\x00'),),),
+              '.sqlite3': (((0, b'SQLite format 3\x00'),),), '.db': (((0, b'SQLite format 3\x00'),),),
+              '.p12': DER, '.pfx': DER, '.der': DER, '.cer': DER, '.icc': (((36, b'acsp'),),),
+              '.icm': (((36, b'acsp'),),), '.mo': (((0, b'\xde\x12\x04\x95'),), ((0, b'\x95\x04\x12\xde'),)),
+              '.jks': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.keystore': (((0, b'\xfe\xed\xfe\xed'),), ((0, b'\xce\xce\xce\xce'),)) + DER,
+              '.gpg': tuple(((0, bytes([value])),) for value in range(0x80, 0x100)),
+          }
 
 
-          def readable(git, old, new, *paths):
-              """The diff from old to new as text, and the files of it with a NUL byte in new."""
-              scope = ['--', *(':(literal)' + path for path in paths)] if paths else []
-              text = git('diff', old, new, *scope).stdout
-              parts, index, extra = git('diff', '--numstat', '-z', old, new, *scope).stdout.split(chr(0)), 0, []
+          def binary_format(name, data):
+              """Whether a file is of the binary format its ending names: the ending is one, and its
+              blob, where there is one, starts as that format does."""
+              ending = next((ending for ending in SIGNATURES if name.lower().endswith(ending)), None)
+              if ending is None:
+                  return False
+              if data is None or SIGNATURES[ending] is None:
+                  return True
+              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                         for alternative in SIGNATURES[ending])
+
+
+          def text_sections(data, limit=262144):
+              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              to limit bytes, and whether more followed. A signature alone does not make a file that
+              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              found, size = [], 0
+              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+                  run = match.group()
+                  if size + len(run) > limit:
+                      found.append(run[:max(limit - size, 0)])
+                      return b'\n'.join(found), True
+                  found.append(run)
+                  size += len(run) + 1
+              return b'\n'.join(found), False
+
+
+          def readable(repository, old, new, *paths):
+              """The diff from old to new as text, and the files of it with a NUL byte in new. Names stay
+              bytes until they are shown: text mode would turn a CR in one into LF."""
+              def raw(*args):
+                  return subprocess.run(['git', '-C', repository, *args], capture_output=True).stdout
+
+              def spec(name):
+                  return b':(literal)' + name
+
+              def blob(name):
+                  shown = subprocess.run(['git', '-C', repository, 'cat-file', 'blob', new.encode('ascii') + b':' + name],
+                                         capture_output=True)
+                  return shown.stdout if shown.returncode == 0 else None
+
+              scope = [b'--', *(spec(os.fsencode(path)) for path in paths)] if paths else []
+              text = raw('diff', old, new, *scope)
+              parts, index, extra = raw('diff', '--numstat', '-z', old, new, *scope).split(b'\0'), 0, []
               while index < len(parts):
                   entry = parts[index]
                   index += 1
                   if not entry:
                       continue
-                  added, deleted, name = (entry.split(chr(9), 2) + ['', ''])[:3]
+                  added, deleted, name = (entry.split(b'\t', 2) + [b'', b''])[:3]
                   names = [name]
                   if not name:
                       names = [part for part in parts[index:index + 2] if part]
                       index += 2
-                  if added == deleted == '-' and names and not names[-1].lower().endswith(BINARY):
-                      extra.append(git('diff', '--text', old, new, '--',
-                                       *(':(literal)' + part for part in names)).stdout)
-              changed = git('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).stdout.split(chr(0))
-              nul = [name for name in changed if name and not name.lower().endswith(BINARY)
-                     and chr(0) in git('cat-file', 'blob', f'{new}:{name}').stdout]
-              return (text + ''.join(extra)).replace(chr(0), chr(0x2400)), nul
+                  if added == deleted == b'-' and names:
+                      data = blob(names[-1])
+                      if not binary_format(os.fsdecode(names[-1]), data):
+                          extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
+                      elif data is not None:
+                          sections, cut = text_sections(data)
+                          if sections:
+                              note = ', gekürzt, die Datei hält mehr Text' if cut else ''
+                              extra.append(f'{chr(10)}# Textstellen aus {os.fsdecode(names[-1])!r} (Binärformat{note}){chr(10)}'
+                                           .encode('utf-8') + sections + b'\n')
+              changed = raw('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).split(b'\0')
+              nul = []
+              for name in (name for name in changed if name):
+                  data = blob(name)
+                  if data is not None and b'\0' in data and not binary_format(os.fsdecode(name), data):
+                      nul.append(os.fsdecode(name))
+              combined = (text + b''.join(extra)).replace(b'\0', chr(0x2400).encode('utf-8'))
+              return combined.decode('utf-8', 'replace'), nul
 
 
           lines = [
@@ -773,7 +1004,7 @@ jobs:
               added = git('log', '--format=%h %s', f'{old}..{new}').stdout.strip()
               dropped = git('log', '--format=%h %s', f'{new}..{old}').stdout.strip()
               files = git('diff', '--stat=200', old, new).stdout.rstrip()
-              diff, nul = readable(git, old, new)
+              diff, nul = readable(clone, old, new)
               whole = f'submodule-{number}-{new[:12]}.diff'
               if nul:
                   lines.append('- Dateien mit NUL-Byte im neuen Commit (im Diff als ' + chr(0x2400) + '): '
@@ -987,7 +1218,7 @@ jobs:
                       os.makedirs(os.path.dirname(os.path.join(copy, entry)), exist_ok=True)
                       shutil.copyfile(source, os.path.join(copy, entry))
               os.makedirs(os.path.join(copy, '.security-review'), exist_ok=True)
-              for fact in ('diff.patch', 'binary.patch', 'binary-files.txt', 'changed-files.txt'):
+              for fact in ('diff.patch', 'binary.patch', 'binary-files.txt', 'binary-text.txt', 'changed-files.txt'):
                   if os.path.isfile(os.path.join(folder, fact)) and not os.path.islink(os.path.join(folder, fact)):
                       shutil.copyfile(os.path.join(folder, fact), os.path.join(copy, '.security-review', fact))
               write(os.path.join(copy, '.security-review', 'private-alerts.json'),
@@ -1057,8 +1288,8 @@ jobs:
       # there. That stays as it is. For tests the agent works in a copy of the
       # checkout under .security-review/cache, which the script written here
       # makes on its first call, inside the sandbox, and which goes with the
-      # checkout. The folder of the scripts is put on the path of the agent
-      # below; the sandbox lets nothing write into a folder on the path.
+      # checkout. The folder of the scripts is put last on the path of the
+      # agent below, so nothing written there shadows a program of the runner.
       - name: Arbeitskopie für Tests vorbereiten
         if: ${{ env.TRUSTED == 'true' }}
         run: |
@@ -1454,8 +1685,14 @@ jobs:
           ## Unterlagen
 
           - `diff.patch` und `changed-files.txt`: Diff und geänderte Dateien gegen die Basis. Was
-            `diff.patch` nur als "Binary files differ" zeigt, obwohl die Endung kein Binärformat
-            nennt, steht mit `--text` in `binary.patch`. Ein NUL-Byte steht in beiden Dateien als ␀.
+            `diff.patch` nur als "Binary files differ" zeigt, obwohl die Datei kein Binärformat ist,
+            steht mit `--text` in `binary.patch`. Als Binärformat gilt eine Datei nur, wenn ihre Endung
+            eines nennt und ihr Inhalt mit dessen Signatur beginnt; eine `logo.png` aus Text ist keines.
+            Ein NUL-Byte steht in beiden Dateien als ␀. Was eine Datei eines Binärformats an Text hält
+            (Stellen ab 24 Zeichen), steht in `binary-text.txt`. Code darin ist ein Befund, ebenso eine
+            Stelle, die eine Datei mit der Endung eines Binärformats als Code lädt (`require`, `import`,
+            `eval`, ein `<script>`). Steht bei einer Datei "gekürzt" und erklärt ihr Format so viel Text
+            nicht (ein PDF schon, ein Bild nicht), ist auch das ein Befund.
             Jede geänderte Datei ohne Binärformat, die im Head ein NUL-Byte hält, steht in
             `binary-files.txt`. Das ist ein Befund der Korrektheit (Stufe wichtig): Ein NUL-Byte in
             Quelltext lässt einen Diff die Zeilen verschweigen. Ausgenommen ist Testmaterial, das
@@ -1473,7 +1710,9 @@ jobs:
             Commits dazwischen, die geänderten Dateien und der Pfad, unter dem der ganze Diff des
             Submoduls liegt. Prüfe diesen Diff wie Code des PRs, statt das Submodul offen zu lassen.
             Ein NUL-Byte steht dort als ␀ wie in `diff.patch`, und eine Datei, die `submodules.md` mit
-            NUL-Byte nennt, ist ein Befund wie eine in `binary-files.txt`. Ein
+            NUL-Byte nennt, ist ein Befund wie eine in `binary-files.txt`. Unter "Textstellen aus" steht
+            dort, was eine Datei eines Binärformats an Text hält; es gilt dasselbe wie für
+            `binary-text.txt`. Ein
             Commit, der nicht auf dem Standardzweig liegt oder sich nicht holen lässt, eine Adresse, die
             kein Repository von OpenGewerk ist, und mehrere Einträge in `.gitmodules` für denselben Pfad
             sind ein Befund.
@@ -2011,7 +2250,11 @@ jobs:
           run_settings="$settings"
           limit=()
           account=()
-          search_path="$GITHUB_WORKSPACE/pr/.security-review/bin:$PATH"
+          # Last on the path: the agent may write into this folder, and a
+          # program named there (node, claude, timeout) must not shadow the
+          # one of the runner when a later run starts from here, the one on
+          # the second account above all. Its scripts have names of their own.
+          search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
@@ -2556,13 +2799,14 @@ jobs:
                           continue
                       place = (alert.get('most_recent_instance') or {}).get('location') or {}
                       standing.add((place.get('path') or '', place.get('start_line') or 1,
-                                    same(((alert.get('most_recent_instance') or {}).get('message') or {}).get('text'))))
+                                    same((alert.get('rule') or {}).get('description'))))
           again = 0
           for index, entry in enumerate(findings, 1):
               # Only a finding with a place of its own: a stand-in without one
               # (an unreadable block, say) always goes up.
-              text = (entry.get('title') or 'Befund') + ': ' + (entry.get('description') or '')
-              if entry.get('file') and (entry['file'], line_of(entry.get('line')), same(text)) in standing:
+              # The title as it stands in the rule of the alert, cut as there.
+              if entry.get('file') and (entry['file'], line_of(entry.get('line')),
+                                        same((entry.get('title') or 'Befund')[:1000])) in standing:
                   again += 1
                   continue
               name = f'{key}-{index}'
@@ -2659,6 +2903,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REVIEW_JOB: ${{ needs.review.result }}
           FETCHED: ${{ steps.fetch.outcome }}
           CHECK_RUN: ${{ needs.mode.outputs.check }}
@@ -2762,10 +3007,11 @@ jobs:
 
 
           def head_is_current():
-              """Whether this head is still the one of the pull request; a run of an older head, which a
-              newer push did not stop in time, must not close what the newer head may have brought back."""
-              done = api([f'repos/{repository}/pulls/{number}', '--jq', '.head.sha'])
-              return done.returncode == 0 and done.stdout.strip() == sha
+              """Whether head and base of the pull request are still the ones reviewed: a run of an older
+              head, which a newer push did not stop in time, must not close what the newer head may have
+              brought back, and a pull request moved to another base has another diff."""
+              done = api([f'repos/{repository}/pulls/{number}', '--jq', '.head.sha + " " + .base.ref'])
+              return done.returncode == 0 and done.stdout.strip() == f'{sha} {os.environ["BASE_REF"]}'
 
 
           def open_bot_threads():
@@ -2877,7 +3123,7 @@ jobs:
               mode = 'Review mit Shell in der Sandbox.'
           else:
               mode = 'Review nur lesend: Der PR kommt von außen, nichts daraus wurde ausgeführt.'
-          head = f'<!-- pr-auto-review repo={repository} pr={number} sha={sha} -->\n\n> {mode} [Lauf]({run_url})\n'
+          head = f'<!-- pr-auto-review repo={repository} pr={number} sha={sha} run={os.environ["GITHUB_RUN_ID"]} -->\n\n> {mode} [Lauf]({run_url})\n'
           head += ''.join(f'>\n> {note}\n' for note in notes)
           body = f'{head}\n{report}'
           if len(body.encode('utf-8')) > 65000:
@@ -2974,25 +3220,36 @@ jobs:
           review = {'commit_id': sha, 'event': event, 'body': body}
           if inline:
               review['comments'] = inline
-          done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/reviews'], review)
-          if done.returncode != 0 and inline:
-              # One comment GitHub refuses stops the whole review; then the
-              # review alone, and the comments one by one after it.
-              print(f'Das Review mit Kommentaren wurde abgelehnt ({failure(done)}), die Kommentare gehen einzeln.')
-              del review['comments']
-              single = inline + single
+          # A rerun of this job after GitHub took the review of this run posts
+          # neither it nor its comments again (those one by one went out right
+          # after it); it completes the check the same way.
+          posted = api(['--paginate', f'repos/{repository}/pulls/{number}/reviews', '--jq',
+                        f'.[] | select(.body | startswith("<!-- pr-auto-review repo={repository} pr={number} sha={sha} '
+                        f'run={os.environ["GITHUB_RUN_ID"]} -->")) | .html_url'])
+          earlier = posted.stdout.split()[0] if posted.returncode == 0 and posted.stdout.strip() else ''
+          if earlier:
+              print(f'Review dieses Laufs lag schon am PR: {earlier}')
+              review_url, single = earlier, []
+          else:
               done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/reviews'], review)
-          if done.returncode != 0:
-              # Refused (the setting that lets Actions approve is off, the body
-              # too long, the API down), the check says so instead of running
-              # on for good.
-              finish('failure', f'Review ließ sich am PR nicht ablegen ({event}), siehe Lauf.', run_url)
-              print(f'Review ließ sich nicht posten, Prüfung als gescheitert abgeschlossen: {failure(done)}')
-              sys.exit(1)
-          try:
-              review_url = json.loads(done.stdout).get('html_url') or run_url
-          except (ValueError, AttributeError):
-              review_url = run_url
+              if done.returncode != 0 and inline:
+                  # One comment GitHub refuses stops the whole review; then the
+                  # review alone, and the comments one by one after it.
+                  print(f'Das Review mit Kommentaren wurde abgelehnt ({failure(done)}), die Kommentare gehen einzeln.')
+                  del review['comments']
+                  single = inline + single
+                  done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/reviews'], review)
+              if done.returncode != 0:
+                  # Refused (the setting that lets Actions approve is off, the body
+                  # too long, the API down), the check says so instead of running
+                  # on for good.
+                  finish('failure', f'Review ließ sich am PR nicht ablegen ({event}), siehe Lauf.', run_url)
+                  print(f'Review ließ sich nicht posten, Prüfung als gescheitert abgeschlossen: {failure(done)}')
+                  sys.exit(1)
+              try:
+                  review_url = json.loads(done.stdout).get('html_url') or run_url
+              except (ValueError, AttributeError):
+                  review_url = run_url
           refused = 0
           for item in single:
               done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/comments'], {**item, 'commit_id': sha})
