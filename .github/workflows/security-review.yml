@@ -19,7 +19,7 @@ name: Security-Review
 # the check run PR-Security-Review on that head; pull_request_target attaches
 # the checks of its jobs to the base branch, so a check run made for the head
 # is the one result both triggers can give. A check run and not a commit
-# status, as until 02.12.2026: a review that could not run because neither
+# status, as before this change: a review that could not run because neither
 # account had credit left is neutral, neither passed nor failed, and a commit
 # status knows no such state. Where a ruleset required the check, GitHub would
 # count neutral as passed; none of the organisation requires it.
@@ -292,7 +292,7 @@ jobs:
               '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
               '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
               '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
-              '.cer', '.icc', '.icm', '.bin',
+              '.cer', '.icc', '.icm',
           )
           temp = os.environ['RUNNER_TEMP']
           with open(os.path.join(temp, 'numstat'), 'rb') as handle:
@@ -1888,13 +1888,14 @@ jobs:
           run_settings="$settings"
           limit=()
           account=()
+          search_path="$GITHUB_WORKSPACE/pr/.security-review/bin:$PATH"
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
               CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="$scrub" \
               COREPACK_HOME="$cache/corepack" \
               NODE_USE_ENV_PROXY=1 \
-              PATH="$GITHUB_WORKSPACE/pr/.security-review/bin:$PATH" \
+              PATH="$search_path" \
               npm_config_cache="$cache/npm" \
               npm_config_store_dir="$cache/pnpm-store" \
               XDG_CACHE_HOME="$cache/xdg" \
@@ -1981,8 +1982,12 @@ jobs:
             output="$RUNNER_TEMP/claude-alerts.jsonl"
             limit=(timeout 600)
             run_settings='{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
-            # As the review by reading alone runs: no scrub, which guards only
-            # what a shell would start.
+            # As the review by reading alone runs: no shell offered and none
+            # allowed, so no scrub, which guards only what a shell would start,
+            # and nothing on the path or among the caches from the checkout.
+            denied=(Bash WebFetch WebSearch Write Edit NotebookEdit)
+            search_path="$PATH"
+            cache="$RUNNER_TEMP/alerts-cache"
             (cd "$RUNNER_TEMP/alerts-head" && scrub=0 && run_review "${account[@]}")
             echo "Die Prüfung der privaten Befunde endete mit Exit $?."
           fi
@@ -2296,7 +2301,7 @@ jobs:
       # this pull request fixes stays open until the first review after its
       # merge sees the fix in the base. A finding with the place and title of
       # an open alert is not uploaded twice. Alerts uploaded
-      # before 02.12.2026 share one category per pull request; closing one of
+      # before this change share one category per pull request; closing one of
       # them uploads the others of that category again, as GitHub lists them.
       # Should the upload fail, the public report still goes out, and the
       # check fails with the reason.
@@ -2379,10 +2384,21 @@ jobs:
           checked = load('private', 'alerts.json')
           known = load('review-state', 'alerts.json')
           runs = []
+          fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
+          # Fixed in the base the head was cut from; closed only while that is
+          # still the tip of the branch. A fix may sit in another file than the
+          # alert, and a later commit may have reverted it; a review cut from
+          # the newer tip closes the alert then.
+          if fixed:
+              done = gh(f'repos/{repository}/git/ref/heads/{base_ref}', '--jq', '.object.sha')
+              if done.returncode != 0 or done.stdout.strip() != os.environ['BASE_SHA']:
+                  print(f'{len(fixed)} behobene bleiben offen, bis ein Lauf auf dem aktuellen Stand der Basis sie sieht.')
+                  fixed = set()
           # A finding with the place and the title of an open alert of this
           # review is no new alert: found again in a later run, it would be one
           # more for the same thing. Another finding at the same place stays,
-          # and unreadable alerts leave every finding as it is.
+          # so does one where this run closes the alert, and unreadable alerts
+          # leave every finding as it is.
           def same(title):
               return ' '.join((title or 'Befund').split()).casefold()
 
@@ -2393,6 +2409,8 @@ jobs:
                         f'&state=open&ref=refs/heads/{base_ref}&per_page=100')
               if done.returncode == 0:
                   for alert in (alert for page in json.loads(done.stdout) for alert in page):
+                      if alert.get('number') in fixed:
+                          continue
                       place = (alert.get('most_recent_instance') or {}).get('location') or {}
                       standing.add((place.get('path') or '', place.get('start_line') or 1,
                                     same((alert.get('rule') or {}).get('description'))))
@@ -2411,16 +2429,6 @@ jobs:
                   'file': entry.get('file') or '',
                   'line': entry.get('line'),
               }]))
-          fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
-          # Fixed in the base the head was cut from; closed only while that is
-          # still the tip of the branch. A fix may sit in another file than the
-          # alert, and a later commit may have reverted it; a review cut from
-          # the newer tip closes the alert then.
-          if fixed:
-              done = gh(f'repos/{repository}/git/ref/heads/{base_ref}', '--jq', '.object.sha')
-              if done.returncode != 0 or done.stdout.strip() != os.environ['BASE_SHA']:
-                  print(f'{len(fixed)} behobene bleiben offen, bis ein Lauf auf dem aktuellen Stand der Basis sie sieht.')
-                  fixed = set()
           for category in sorted({alert['category'] for alert in known if alert['number'] in fixed and alert['category']}):
               runs.append(analysis(category, [{
                   'rule': alert['rule'],
