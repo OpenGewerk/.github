@@ -2853,7 +2853,7 @@ jobs:
         # whose state cannot be read is left alone too.
         run: |
           status=''
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             status="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" && break
             sleep 10
           done
