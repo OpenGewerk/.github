@@ -20,7 +20,8 @@ name: Security-Review
 # is the one result both triggers can give. A check run and not a commit
 # status, as until 02.12.2026: a review that could not run because neither
 # account had credit left is neutral, neither passed nor failed, and a commit
-# status knows no such state.
+# status knows no such state. Where a ruleset required the check, GitHub would
+# count neutral as passed; none of the organisation requires it.
 #
 # Two modes, each on its own trigger; the run of the other trigger ends after
 # its first job:
@@ -271,15 +272,17 @@ jobs:
           diff=(git -c core.quotePath=false --attr-source="$base_sha" diff --ignore-submodules=none)
           "${diff[@]}" "$base_sha" HEAD > .security-review/diff.patch
           "${diff[@]}" --name-status "$base_sha" HEAD > .security-review/changed-files.txt
-          # What git takes for binary by its content, a NUL byte in the first
-          # 8000 bytes, shows only as "Binary files differ", a source file that
-          # Node runs all the same included (#58). Each such file whose ending
-          # names no binary format gets its diff as text at the end of
-          # diff.patch. Where the head still holds a NUL byte in it, it gets a
-          # line in binary-files.txt, which the prompt counts as a finding; one
-          # the pull request cleans or deletes does not.
+          # What git takes for binary, by a NUL byte in the first 8000 bytes or
+          # by an attribute of the base, shows only as "Binary files differ", a
+          # source file that Node runs all the same included (#58). Each such
+          # file whose ending names no binary format gets its diff as text in
+          # binary.patch, each NUL byte there written as U+2400: in diff.patch
+          # one would make a search skip the whole file. Where the head still
+          # holds a NUL byte in it, it gets a line in binary-files.txt, which
+          # the prompt counts as a finding; one the pull request cleans or
+          # deletes does not.
           "${diff[@]}" --numstat -z "$base_sha" HEAD > "$RUNNER_TEMP/numstat"
-          python3 - <<'PYTHON'
+          BASE="$base_sha" python3 - <<'PYTHON'
           import os
           import subprocess
 
@@ -306,8 +309,17 @@ jobs:
               name = path.decode('utf-8', 'surrogateescape')
               if added == b'-' and deleted == b'-' and path and not name.lower().endswith(BINARY):
                   found.append(path)
-          with open(os.path.join(temp, 'binary-files'), 'wb') as handle:
-              handle.write(b''.join(path + b'\0' for path in found))
+          base = os.environ['BASE']
+          texts = []
+          for path in found:
+              # The same options as the diff above, with --text.
+              shown = subprocess.run(['git', '-c', 'core.quotePath=false', f'--attr-source={base}', 'diff',
+                                      '--ignore-submodules=none', '--text', base, 'HEAD', '--',
+                                      ':(literal)' + os.fsdecode(path)], capture_output=True, check=True)
+              texts.append(shown.stdout.replace(b'\0', '␀'.encode('utf-8')))
+          if texts:
+              with open(os.path.join('.security-review', 'binary.patch'), 'wb') as handle:
+                  handle.write(b''.join(texts))
 
 
           def nul_at_head(path):
@@ -321,9 +333,6 @@ jobs:
               with open(os.path.join('.security-review', 'binary-files.txt'), 'wb') as handle:
                   handle.write(b''.join(path + b'\n' for path in listed))
           PYTHON
-          while IFS= read -r -d '' path; do
-            "${diff[@]}" --text "$base_sha" HEAD -- ":(literal)$path" >> .security-review/diff.patch
-          done < "$RUNNER_TEMP/binary-files"
           echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
           echo "Geänderte Dateien: $(wc -l < .security-review/changed-files.txt)"
 
@@ -701,7 +710,8 @@ jobs:
           MEMBERS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
           ISSUES = '''query($owner: String!, $name: String!, $number: Int!) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-              closingIssuesReferences(first: 10) { totalCount nodes { number title body } } } } }'''
+              closingIssuesReferences(first: 10) {
+                totalCount nodes { number title body authorAssociation } } } } }'''
           THREADS = '''query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
               reviewThreads(first: 50, after: $cursor) {
@@ -738,8 +748,15 @@ jobs:
                   found = api('graphql', *names, '-f', 'query=' + ISSUES)
                   closing = found['data']['repository']['pullRequest']['closingIssuesReferences']
                   for issue in closing['nodes']:
-                      requirements += ['', f'## Issue #{issue["number"]}: {issue["title"]}', '',
-                                       (issue['body'] or '(ohne Beschreibung)')[:20000]]
+                      # Anybody may open an issue and keep editing it; its text
+                      # goes to the agent only from a member, as the replies in
+                      # threads do.
+                      if issue.get('authorAssociation') in MEMBERS:
+                          requirements += ['', f'## Issue #{issue["number"]}: {issue["title"]}', '',
+                                           (issue['body'] or '(ohne Beschreibung)')[:20000]]
+                      else:
+                          requirements += ['', f'## Issue #{issue["number"]}',
+                                           '', '(Von außerhalb der Organisation geschrieben; der Text ist hier nicht übernommen.)']
                   if closing['totalCount'] > len(closing['nodes']):
                       requirements += ['', f'(Der PR schließt {closing["totalCount"]} Issues; '
                                            f'hier stehen die ersten {len(closing["nodes"])}.)']
@@ -779,17 +796,29 @@ jobs:
                   # A list that may lack an open thread is no ground for a clean
                   # result: the parser makes such a result unclear.
                   write(os.path.join(state, 'threads-incomplete'), str(error))
+                  requirements += ['', '(Die offenen Threads früherer Läufe ließen sich nicht lesen; '
+                                       '`threads.json` kann unvollständig sein.)']
                   print(f'Threads des PRs nicht lesbar: {error}')
           write(os.path.join(folder, 'requirements.md'), '\n'.join(requirements) + '\n')
           write(os.path.join(folder, 'threads.json'), threads)
           write(os.path.join(state, 'threads.json'), [thread['key'] for thread in threads])
 
-          # Only for a member: what these alerts hold is as confidential as the
-          # private block, and a pull request from outside or of a bot could
-          # carry text that steers a model to repeat it in public. Not for the
-          # agent that writes the public report either.
+          # Only for a member who may write to the repository: what these alerts
+          # hold is as confidential as the private block, and the call that
+          # checks them closes those it finds fixed, steered by what the pull
+          # request says. Membership alone is no right to write; one who may
+          # only read can still open a pull request from a branch that exists.
+          # Not for the agent that writes the public report either.
           alerts = []
+          writer = False
           if os.environ.get('TRUSTED') == 'true' and os.environ.get('AUTHOR_TYPE') == 'User':
+              try:
+                  login = (pull.get('user') or {}).get('login') or ''
+                  granted = api(f'repos/{owner}/{name}/collaborators/{login}/permission') if login else {}
+                  writer = (granted or {}).get('permission') in ('admin', 'maintain', 'write')
+              except RuntimeError as error:
+                  print(f'Das Recht des Autors ließ sich nicht lesen: {error}')
+          if writer:
               try:
                   pages = api('--paginate', '--slurp',
                               f'repos/{owner}/{name}/code-scanning/alerts?tool_name=PR-Security-Review&state=open&per_page=100')
@@ -803,7 +832,9 @@ jobs:
                           'category': instance.get('category') or '',
                           'file': (instance.get('location') or {}).get('path') or '',
                           'line': (instance.get('location') or {}).get('start_line') or 1,
-                          'text': ((instance.get('message') or {}).get('text') or '')[:8000],
+                          # In full: closing one alert uploads the others of its
+                          # category again with this text.
+                          'text': (instance.get('message') or {}).get('text') or '',
                       })
               except (RuntimeError, KeyError, TypeError) as error:
                   print(f'Private Befunde nicht lesbar: {error}')
@@ -1255,12 +1286,13 @@ jobs:
 
           ## Unterlagen
 
-          - `diff.patch` und `changed-files.txt`: Diff und geänderte Dateien gegen die Basis. Eine
-            Datei, die git nach ihrem Inhalt als binär einstuft, deren Endung aber kein Binärformat ist,
-            steht in `binary-files.txt`, ihr Diff mit `--text` am Ende von `diff.patch`. Jede solche
-            Datei ist ein Befund der Korrektheit (Stufe wichtig): Ein NUL-Byte in Quelltext lässt jeden
-            Diff die Zeilen verschweigen. Ausgenommen ist Testmaterial, das erkennbar ein NUL-Byte
-            braucht; dann sagst du, wofür.
+          - `diff.patch` und `changed-files.txt`: Diff und geänderte Dateien gegen die Basis. Was
+            `diff.patch` nur als "Binary files differ" zeigt, obwohl die Endung kein Binärformat
+            nennt, steht mit `--text` in `binary.patch`, jedes NUL-Byte dort als ␀. Hält eine solche
+            Datei im Head noch ein NUL-Byte, steht sie zudem in `binary-files.txt`. Das ist ein Befund
+            der Korrektheit (Stufe wichtig): Ein NUL-Byte in Quelltext lässt jeden Diff die Zeilen
+            verschweigen. Ausgenommen ist Testmaterial, das erkennbar ein NUL-Byte braucht; dann sagst
+            du, wofür.
           - `pinned-review-workflow.md`, nur wenn der PR den angehefteten Commit dieses Reviews ändert
             (`OpenGewerk/.github/.github/workflows/security-review.yml@<sha>`): ob der Commit auf `main`
             des öffentlichen Repositorys liegt, die Commits dazwischen, der Diff der Workflow-Datei und
@@ -1882,8 +1914,8 @@ jobs:
           # and Glob alone.
           elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] \
             && [ "$(jq length "$RUNNER_TEMP/review-state/alerts.json" 2> /dev/null || echo 0)" -gt 0 ]; then
-            jq '[.[] | {number, title, file, line, text}]' "$RUNNER_TEMP/review-state/alerts.json" \
-              > .security-review/private-alerts.json
+            jq '[.[] | {number, title, file, line, text: (.text | .[0:8000])}]' \
+              "$RUNNER_TEMP/review-state/alerts.json" > .security-review/private-alerts.json
             fetch_token
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
@@ -2115,8 +2147,11 @@ jobs:
               doubts.append('Der Bericht enthielt die Marke eines privaten Blocks an anderer Stelle; '
                             'der Teil ab dort ist nicht öffentlich.')
           # The threads are public as well: one with a marker of the private
-          # block in it goes private as a whole, the way the report would.
-          if re.search(marker, json.dumps(threads, ensure_ascii=False)):
+          # block in it goes private as a whole, the way the report would. Each
+          # text as it stands; serialised, a line break between the two parts
+          # of the marker would hide it.
+          if any(re.search(marker, value) for entry in threads['new'] + threads['known']
+                 for value in entry.values() if isinstance(value, str)):
               dropped += 1
               for offset in range(0, len(threads_block), 4000):
                   private.append({'file': '', 'line': 1, 'title': 'Privater Block in Threads verworfen, Inhalt ungeprüft',
