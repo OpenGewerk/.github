@@ -291,6 +291,7 @@ jobs:
               '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
               '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
               '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
+              '.cer', '.icc', '.icm', '.bin',
           )
           temp = os.environ['RUNNER_TEMP']
           with open(os.path.join(temp, 'numstat'), 'rb') as handle:
@@ -712,6 +713,7 @@ jobs:
           import json
           import os
           import re
+          import shutil
           import subprocess
 
           state = os.path.join(os.environ['RUNNER_TEMP'], 'review-state')
@@ -725,7 +727,7 @@ jobs:
           ISSUES = '''query($owner: String!, $name: String!, $number: Int!) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
               closingIssuesReferences(first: 10) {
-                totalCount nodes { number title body authorAssociation } } } } }'''
+                totalCount nodes { number title body authorAssociation repository { nameWithOwner } } } } } }'''
           THREADS = '''query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
               reviewThreads(first: 50, after: $cursor) {
@@ -764,12 +766,15 @@ jobs:
                   for issue in closing['nodes']:
                       # Anybody may open an issue and keep editing it; its text
                       # goes to the agent only from a member, as the replies in
-                      # threads do.
-                      if issue.get('authorAssociation') in MEMBERS:
-                          requirements += ['', f'## Issue #{issue["number"]}: {issue["title"]}', '',
+                      # threads do. An issue of a repository of another owner
+                      # counts its members there, so its text does not go.
+                      where = ((issue.get('repository') or {}).get('nameWithOwner') or '')
+                      ours = where.split('/')[0].lower() == owner.lower()
+                      if ours and issue.get('authorAssociation') in MEMBERS:
+                          requirements += ['', f'## Issue {where}#{issue["number"]}: {issue["title"]}', '',
                                            (issue['body'] or '(ohne Beschreibung)')[:20000]]
                       else:
-                          requirements += ['', f'## Issue #{issue["number"]}',
+                          requirements += ['', f'## Issue {where}#{issue["number"]}',
                                            '', '(Von außerhalb der Organisation geschrieben; der Text ist hier nicht übernommen.)']
                   if closing['totalCount'] > len(closing['nodes']):
                       requirements += ['', f'(Der PR schließt {closing["totalCount"]} Issues; '
@@ -856,6 +861,29 @@ jobs:
               except (RuntimeError, KeyError, TypeError) as error:
                   print(f'Private Befunde nicht lesbar: {error}')
           write(os.path.join(state, 'alerts.json'), alerts)
+
+          # The call that checks the alerts reads a copy of the head made now,
+          # before the agent starts, beside the state above: the agent may write
+          # in the checkout, a link among it, and could otherwise change what
+          # that call reads or, through a link, where the workflow writes. What
+          # git tracks and no link; the facts of the diff and the alerts beside.
+          if alerts:
+              copy = os.path.join(os.environ['RUNNER_TEMP'], 'alerts-head')
+              checkout = os.path.join(os.environ['GITHUB_WORKSPACE'], 'pr')
+              tracked = subprocess.run(['git', '-C', checkout, 'ls-files', '-z', '--recurse-submodules'],
+                                       capture_output=True, check=True).stdout.split(b'\0')
+              for entry in (os.fsdecode(entry) for entry in tracked if entry):
+                  source = os.path.join(checkout, entry)
+                  if os.path.isfile(source) and not os.path.islink(source):
+                      os.makedirs(os.path.dirname(os.path.join(copy, entry)), exist_ok=True)
+                      shutil.copyfile(source, os.path.join(copy, entry))
+              os.makedirs(os.path.join(copy, '.security-review'), exist_ok=True)
+              for fact in ('diff.patch', 'binary.patch', 'binary-files.txt', 'changed-files.txt'):
+                  if os.path.isfile(os.path.join(folder, fact)) and not os.path.islink(os.path.join(folder, fact)):
+                      shutil.copyfile(os.path.join(folder, fact), os.path.join(copy, '.security-review', fact))
+              write(os.path.join(copy, '.security-review', 'private-alerts.json'),
+                    [{**{key: alert[key] for key in ('number', 'title', 'file', 'line')}, 'text': alert['text'][:8000]}
+                     for alert in alerts])
           print(f'Anforderungen festgehalten, offene Threads: {len(threads)}.')
           PYTHON
 
@@ -1852,6 +1880,7 @@ jobs:
           tools=("${allowed[@]}")
           prompt="$RUNNER_TEMP/prompt.md"
           output="$RUNNER_TEMP/claude.jsonl"
+          run_settings="$settings"
           account=()
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
@@ -1865,7 +1894,7 @@ jobs:
               XDG_CACHE_HOME="$cache/xdg" \
               "$@" \
               claude -p --safe-mode --setting-sources user --strict-mcp-config --no-session-persistence \
-                --settings "$settings" \
+                --settings "$run_settings" \
                 --model "$REVIEW_MODEL" --permission-mode dontAsk \
                 --output-format stream-json --verbose \
                 --tools "${tools[@]}" \
@@ -1928,18 +1957,22 @@ jobs:
             echo empty > "$RUNNER_TEMP/result/credit.txt"
           # The open private findings of earlier runs go to a call of their own,
           # only now that the agent of the public report has ended and only for
-          # a member: its answer is a list of dispositions that goes nowhere
-          # public. It reads with the account that answered and gets Read, Grep
-          # and Glob alone.
-          elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] \
-            && [ "$(jq length "$RUNNER_TEMP/review-state/alerts.json" 2> /dev/null || echo 0)" -gt 0 ]; then
-            jq '[.[] | {number, title, file, line, text: (.text | .[0:8000])}]' \
-              "$RUNNER_TEMP/review-state/alerts.json" > .security-review/private-alerts.json
+          # a member who may write: its answer is a list of dispositions that
+          # goes nowhere public. It works in the copy of the head the step that
+          # fetched the alerts made before the agent started, which the agent
+          # could neither read nor change, and nothing here writes into the
+          # checkout. It reads with the account that answered and gets Read,
+          # Grep and Glob alone, with no shell and so no sandbox, and only
+          # inside that copy.
+          elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-head" ]; then
             fetch_token
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
             output="$RUNNER_TEMP/claude-alerts.jsonl"
-            run_review "${account[@]}"
+            run_settings='{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
+            # As the review by reading alone runs: no scrub, which guards only
+            # what a shell would start.
+            (cd "$RUNNER_TEMP/alerts-head" && scrub=0 && run_review "${account[@]}")
             echo "Die Prüfung der privaten Befunde endete mit Exit $?."
           fi
           set -e
