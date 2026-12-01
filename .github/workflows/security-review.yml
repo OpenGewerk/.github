@@ -1687,7 +1687,7 @@ jobs:
             "severity": "high|medium|low", "description": "Was, warum, wie zu prüfen"}]
           PRIVATE-FINDINGS -->
 
-          Jeder Eintrag wird ein Code-Scanning-Alert, den nur Maintainer sehen.
+          Jeder Eintrag wird ein Code-Scanning-Alert, den nur sieht, wer im Repository schreiben darf.
           PROMPT
 
           # The call after the review that checks the open private findings of
@@ -2401,9 +2401,12 @@ jobs:
           base_ref = os.environ['BASE_REF']
 
 
-          def gh(*args, data=None):
-              return subprocess.run(['gh', 'api', *args] + (['--input', '-'] if data is not None else []),
-                                    input=data, capture_output=True, text=True, encoding='utf-8')
+          def gh(*args, data=None, timeout=None):
+              try:
+                  return subprocess.run(['gh', 'api', *args] + (['--input', '-'] if data is not None else []),
+                                        input=data, capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+              except subprocess.TimeoutExpired:
+                  give_up('Die Zeit für die privaten Befunde ist um, nicht alle sind abgelegt.')
 
 
           def give_up(reason):
@@ -2448,12 +2451,13 @@ jobs:
                           continue
                       place = (alert.get('most_recent_instance') or {}).get('location') or {}
                       standing.add((place.get('path') or '', place.get('start_line') or 1,
-                                    same((alert.get('rule') or {}).get('description'))))
+                                    same(((alert.get('most_recent_instance') or {}).get('message') or {}).get('text'))))
           again = 0
           for index, entry in enumerate(findings, 1):
               # Only a finding with a place of its own: a stand-in without one
               # (an unreadable block, say) always goes up.
-              if entry.get('file') and (entry['file'], line_of(entry.get('line')), same(entry.get('title'))) in standing:
+              text = (entry.get('title') or 'Befund') + ': ' + (entry.get('description') or '')
+              if entry.get('file') and (entry['file'], line_of(entry.get('line')), same(text)) in standing:
                   again += 1
                   continue
               name = f'{key}-{index}'
@@ -2496,7 +2500,8 @@ jobs:
               # pass the limit Linux sets for one argument.
               done = gh('--method', 'POST', f'repos/{repository}/code-scanning/sarifs',
                         data=json.dumps({'commit_sha': os.environ['BASE_SHA'], 'ref': f'refs/heads/{base_ref}',
-                                         'sarif': base64.b64encode(packed).decode('ascii')}))
+                                         'sarif': base64.b64encode(packed).decode('ascii')}),
+                        timeout=max(1, deadline - time.time()))
               if done.returncode != 0:
                   give_up('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
               # GitHub takes an upload before it processes it; only a processed
@@ -2505,7 +2510,8 @@ jobs:
               status = 'unknown'
               while time.time() < deadline:
                   time.sleep(5)
-                  status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status').stdout.strip()
+                  status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status',
+                              timeout=max(1, deadline - time.time())).stdout.strip()
                   if status in ('complete', 'failed'):
                       break
               if status != 'complete':
@@ -2624,6 +2630,10 @@ jobs:
 
           result = (read('result/result.txt') or 'missing').strip()
           report = read('result/report.md')
+          # A report counts only from a review job that ended well: after a
+          # rerun, the artifact may still be the one of the attempt before.
+          if os.environ['REVIEW_JOB'] != 'success' and (read('result/credit.txt') or '').strip() != 'empty':
+              result, report = 'missing', None
           if result == 'missing' or report is None:
               # Out of credit, nothing was reviewed: neutral, neither passed nor
               # failed. Any other way to end without a report is a fault of the
@@ -2830,6 +2840,13 @@ jobs:
               else:
                   outside += 1
 
+          # Once more right before the decision: a push while the files were
+          # read leaves this head without approval, request or threads.
+          if head_current and not head_is_current():
+              event, inline, single = 'COMMENT', [], []
+              outside = len(new)
+              note = '> Der Head des PRs ist inzwischen ein anderer; dieser Bericht gilt dem alten.'
+              body = body.replace(chr(10) * 2, chr(10) + '>' + chr(10) + note + chr(10) * 2, 1)
           review = {'commit_id': sha, 'event': event, 'body': body}
           if inline:
               review['comments'] = inline
