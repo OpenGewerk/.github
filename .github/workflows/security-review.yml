@@ -244,6 +244,10 @@ jobs:
       # --safe-mode, --setting-sources user and --strict-mcp-config, offered
       # only Read, Grep and Glob, so settings, hooks, skills and MCP servers of
       # the fork are never loaded. The maintainer accepted this on 10.11.2026.
+      # For the time the step of the review keeps free to publish its report.
+      - name: Beginn festhalten
+        run: echo "REVIEW_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Head des Pull Requests auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -365,9 +369,6 @@ jobs:
                   handle.write(patch.replace(b'\0', '␀'.encode('utf-8')))
           PYTHON
           echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
-          # Near enough to the start of the job, for the time the review step
-          # keeps free to publish its report.
-          echo "REVIEW_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
           echo "Geänderte Dateien: $(wc -l < .security-review/changed-files.txt)"
 
       # A pull request that moves the pin of this workflow hands the review a
@@ -498,6 +499,45 @@ jobs:
               return subprocess.run(['git', '-C', clone, *args], capture_output=True,
                                     text=True, encoding='utf-8', errors='replace')
 
+          # As for the diff of the pull request (#58): what git takes for
+          # binary, by a NUL byte or an attribute, shows as text where its
+          # ending names no binary format, no NUL byte stands raw in the text
+          # (one would make a search skip the file), and every changed file of
+          # that kind that holds a NUL byte in the newer commit is named.
+          BINARY = (
+              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
+              '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
+              '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
+              '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
+              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
+              '.jks', '.keystore', '.gpg',
+          )
+
+
+          def readable(git, old, new, *paths):
+              """The diff from old to new as text, and the files of it with a NUL byte in new."""
+              scope = ['--', *(':(literal)' + path for path in paths)] if paths else []
+              text = git('diff', old, new, *scope).stdout
+              parts, index, extra = git('diff', '--numstat', '-z', old, new, *scope).stdout.split(chr(0)), 0, []
+              while index < len(parts):
+                  entry = parts[index]
+                  index += 1
+                  if not entry:
+                      continue
+                  added, deleted, name = (entry.split(chr(9), 2) + ['', ''])[:3]
+                  names = [name]
+                  if not name:
+                      names = [part for part in parts[index:index + 2] if part]
+                      index += 2
+                  if added == deleted == '-' and names and not names[-1].lower().endswith(BINARY):
+                      extra.append(git('diff', '--text', old, new, '--',
+                                       *(':(literal)' + part for part in names)).stdout)
+              changed = git('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).stdout.split(chr(0))
+              nul = [name for name in changed if name and not name.lower().endswith(BINARY)
+                     and chr(0) in git('cat-file', 'blob', f'{new}:{name}').stdout]
+              return (text + ''.join(extra)).replace(chr(0), chr(0x2400)), nul
+
+
 
           def present(sha):
               if git('cat-file', '-e', sha + '^{commit}').returncode != 0:
@@ -539,14 +579,17 @@ jobs:
               # The whole file as well: a diff alone does not show where the
               # lines it touches take their values from.
               whole = f'pinned-review-workflow-{sha[:12]}.yml'
+              content = git('show', f'{sha}:{workflow}').stdout
               with open(os.path.join(review, whole), 'w', encoding='utf-8') as handle:
-                  handle.write(git('show', f'{sha}:{workflow}').stdout)
+                  handle.write(content.replace(chr(0), chr(0x2400)))
               lines.append(f'- `{workflow}` in diesem Commit, vollständig: `.security-review/{whole}`')
+              if chr(0) in content:
+                  lines.append('- Die Datei hält ein NUL-Byte, hier als ' + chr(0x2400) + ' gezeigt.')
               if base:
                   added = git('log', '--format=%h %s', f'{base}..{sha}').stdout.strip()
                   dropped = git('log', '--format=%h %s', f'{sha}..{base}').stdout.strip()
                   files = git('diff', '--stat', base, sha).stdout.strip()
-                  diff = git('diff', base, sha, '--', workflow).stdout
+                  diff, _ = readable(git, base, sha, workflow)
                   lines += ['', f'### Commits von {base[:7]} bis {sha[:7]}', '', '```', added or '(keine)', '```']
                   if dropped:
                       lines += ['', '### Commits, die mit dem neuen Pin wegfallen', '', '```', dropped, '```']
@@ -630,6 +673,45 @@ jobs:
               return urls
 
 
+          # As for the diff of the pull request (#58): what git takes for
+          # binary, by a NUL byte or an attribute, shows as text where its
+          # ending names no binary format, no NUL byte stands raw in the text
+          # (one would make a search skip the file), and every changed file of
+          # that kind that holds a NUL byte in the newer commit is named.
+          BINARY = (
+              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
+              '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
+              '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
+              '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
+              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
+              '.jks', '.keystore', '.gpg',
+          )
+
+
+          def readable(git, old, new, *paths):
+              """The diff from old to new as text, and the files of it with a NUL byte in new."""
+              scope = ['--', *(':(literal)' + path for path in paths)] if paths else []
+              text = git('diff', old, new, *scope).stdout
+              parts, index, extra = git('diff', '--numstat', '-z', old, new, *scope).stdout.split(chr(0)), 0, []
+              while index < len(parts):
+                  entry = parts[index]
+                  index += 1
+                  if not entry:
+                      continue
+                  added, deleted, name = (entry.split(chr(9), 2) + ['', ''])[:3]
+                  names = [name]
+                  if not name:
+                      names = [part for part in parts[index:index + 2] if part]
+                      index += 2
+                  if added == deleted == '-' and names and not names[-1].lower().endswith(BINARY):
+                      extra.append(git('diff', '--text', old, new, '--',
+                                       *(':(literal)' + part for part in names)).stdout)
+              changed = git('diff', '--name-only', '-z', '--diff-filter=d', old, new, *scope).stdout.split(chr(0))
+              nul = [name for name in changed if name and not name.lower().endswith(BINARY)
+                     and chr(0) in git('cat-file', 'blob', f'{new}:{name}').stdout]
+              return (text + ''.join(extra)).replace(chr(0), chr(0x2400)), nul
+
+
           lines = [
               '# Angehobene Submodule', '',
               'Diese Datei hat der Workflow vor dem Review geschrieben, aus dem öffentlichen '
@@ -691,8 +773,11 @@ jobs:
               added = git('log', '--format=%h %s', f'{old}..{new}').stdout.strip()
               dropped = git('log', '--format=%h %s', f'{new}..{old}').stdout.strip()
               files = git('diff', '--stat=200', old, new).stdout.rstrip()
-              diff = git('diff', old, new).stdout
+              diff, nul = readable(git, old, new)
               whole = f'submodule-{number}-{new[:12]}.diff'
+              if nul:
+                  lines.append('- Dateien mit NUL-Byte im neuen Commit (im Diff als ' + chr(0x2400) + '): '
+                               + ', '.join('`' + name.encode('unicode_escape').decode('ascii') + '`' for name in nul))
               if len(diff.encode('utf-8')) > most:
                   diff = diff.encode('utf-8')[:most].decode('utf-8', errors='ignore')
                   lines.append(f'- Der Diff ist länger als {most // (1024 * 1024)} MB und in '
@@ -1276,7 +1361,8 @@ jobs:
           if not isinstance(gitleaks, list):
               lines.append('Kein Ergebnis; gitleaks lief nicht durch.')
           else:
-              lines.append(f'{len(gitleaks)} Treffer' + (':' if gitleaks else '.'))
+              partial = '' if os.path.exists(os.path.join(triage, 'gitleaks.exit')) else ', unvollständig: gitleaks endete mit Fehler'
+              lines.append(f'{len(gitleaks)} Treffer{partial}' + (':' if gitleaks else '.'))
               for hit in gitleaks[:LIMIT]:
                   path = str(hit.get('File') or '')
                   path = path[len('/src/'):] if path.startswith('/src/') else path
@@ -1378,13 +1464,16 @@ jobs:
             (`OpenGewerk/.github/.github/workflows/security-review.yml@<sha>`): ob der Commit auf `main`
             des öffentlichen Repositorys liegt, die Commits dazwischen, der Diff der Workflow-Datei und
             der Pfad, unter dem die ganze Datei dieses Commits liegt. Prüfe den Diff im Zusammenhang der
-            ganzen Datei wie Code des PRs. Ein Commit, der nicht auf `main` liegt oder sich nicht holen
+            ganzen Datei wie Code des PRs; ein NUL-Byte steht in beiden als ␀, und eine Workflow-Datei mit
+            NUL-Byte ist ein Befund. Ein Commit, der nicht auf `main` liegt oder sich nicht holen
             lässt, ein Pin, der kein vollständiger Commit-SHA ist, und eine Workflow-Datei, die der
             Workflow nicht lesen konnte, sind ein Befund.
           - `submodules.md`, nur wenn der PR ein Submodul anhebt (im Diff nur die Zeile
             `Subproject commit`): ob der neue Commit auf dem Standardzweig des Submoduls liegt, die
             Commits dazwischen, die geänderten Dateien und der Pfad, unter dem der ganze Diff des
-            Submoduls liegt. Prüfe diesen Diff wie Code des PRs, statt das Submodul offen zu lassen. Ein
+            Submoduls liegt. Prüfe diesen Diff wie Code des PRs, statt das Submodul offen zu lassen.
+            Ein NUL-Byte steht dort als ␀ wie in `diff.patch`, und eine Datei, die `submodules.md` mit
+            NUL-Byte nennt, ist ein Befund wie eine in `binary-files.txt`. Ein
             Commit, der nicht auf dem Standardzweig liegt oder sich nicht holen lässt, eine Adresse, die
             kein Repository von OpenGewerk ist, und mehrere Einträge in `.gitmodules` für denselben Pfad
             sind ein Befund.
@@ -1683,7 +1772,9 @@ jobs:
           `line` und `start_line` zählen im Head; `start_line` und `suggestion` sind optional.
           `suggestion` ersetzt genau die Zeilen `start_line` bis `line` (ohne `start_line` nur `line`),
           ohne Zeichen eines Codeblocks drumherum, und nur, wenn der Fix alle Prüfungen aus Phase 6
-          bestanden hat. Ein Befund ohne Zeile im Diff steht nur im Bericht.
+          bestanden hat. Ein Befund in einer Datei des Diffs, dessen Zeile nicht im Diff liegt, kommt
+          mit seiner Zeile ebenfalls in den Block; der Workflow hängt ihn dann an die Datei. Ein Befund
+          außerhalb der Dateien des Diffs steht nur im Bericht.
 
           Der private Block ist vertraulich, nichts daraus erscheint im öffentlichen Teil:
 
@@ -2426,13 +2517,22 @@ jobs:
           checked = load('private', 'alerts.json')
           known = load('review-state', 'alerts.json')
           runs = []
+          # Eight minutes for everything this step asks GitHub, lookups and
+          # uploads, so that the public report is still handed on in time.
+          deadline = time.time() + 480
+
+
+          def left():
+              return max(1, deadline - time.time())
+
+
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
           # Fixed in the base the head was cut from; closed only while that is
           # still the tip of the branch. A fix may sit in another file than the
           # alert, and a later commit may have reverted it; a review cut from
           # the newer tip closes the alert then.
           if fixed:
-              done = gh(f'repos/{repository}/git/ref/heads/{base_ref}', '--jq', '.object.sha')
+              done = gh(f'repos/{repository}/git/ref/heads/{base_ref}', '--jq', '.object.sha', timeout=left())
               if done.returncode != 0 or done.stdout.strip() != os.environ['BASE_SHA']:
                   print(f'{len(fixed)} behobene bleiben offen, bis ein Lauf auf dem aktuellen Stand der Basis sie sieht.')
                   fixed = set()
@@ -2449,7 +2549,7 @@ jobs:
           if findings:
               done = gh('--method', 'GET', '--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts',
                         '-f', 'tool_name=PR-Security-Review', '-f', 'state=open',
-                        '-f', f'ref=refs/heads/{base_ref}', '-F', 'per_page=100')
+                        '-f', f'ref=refs/heads/{base_ref}', '-F', 'per_page=100', timeout=left())
               if done.returncode == 0:
                   for alert in (alert for page in json.loads(done.stdout) for alert in page):
                       if alert.get('number') in fixed:
@@ -2489,10 +2589,7 @@ jobs:
           if not runs:
               print(f'Keine neuen privaten Befunde ({again} schon offen), keiner behoben.')
               sys.exit(0)
-          # GitHub takes at most 20 runs and 10 MB packed per upload. All of
-          # them get eight minutes together, so that the public report is
-          # still handed on in time.
-          deadline = time.time() + 480
+          # GitHub takes at most 20 runs and 10 MB packed per upload.
           for start in range(0, len(runs), 20):
               if time.time() > deadline:
                   give_up('Die Zeit für die privaten Befunde ist um, nicht alle sind abgelegt.')
@@ -2506,7 +2603,7 @@ jobs:
               done = gh('--method', 'POST', f'repos/{repository}/code-scanning/sarifs',
                         data=json.dumps({'commit_sha': os.environ['BASE_SHA'], 'ref': f'refs/heads/{base_ref}',
                                          'sarif': base64.b64encode(packed).decode('ascii')}),
-                        timeout=max(1, deadline - time.time()))
+                        timeout=left())
               if done.returncode != 0:
                   give_up('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
               # GitHub takes an upload before it processes it; only a processed
@@ -2516,7 +2613,7 @@ jobs:
               while time.time() < deadline:
                   time.sleep(5)
                   status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status',
-                              timeout=max(1, deadline - time.time())).stdout.strip()
+                              timeout=left()).stdout.strip()
                   if status in ('complete', 'failed'):
                       break
               if status != 'complete':
@@ -2543,6 +2640,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Ergebnis holen
+        id: fetch
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -2562,6 +2660,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
           REVIEW_JOB: ${{ needs.review.result }}
+          FETCHED: ${{ steps.fetch.outcome }}
           CHECK_RUN: ${{ needs.mode.outputs.check }}
           # From the first job, which nothing of the pull request touches. The
           # artifact comes from the job that read the pull request and only
@@ -2635,15 +2734,18 @@ jobs:
 
           result = (read('result/result.txt') or 'missing').strip()
           report = read('result/report.md')
-          # A report counts only from a review job that ended well: after a
-          # rerun, the artifact may still be the one of the attempt before.
-          if os.environ['REVIEW_JOB'] != 'success' and (read('result/credit.txt') or '').strip() != 'empty':
+          # A report counts only from a review job that ended well and a
+          # download that did: after a rerun, the artifact may still be the
+          # one of the attempt before, and a rejected download may have left
+          # files. A job out of credit ends well too.
+          trusted_result = os.environ['REVIEW_JOB'] == 'success' and os.environ.get('FETCHED') == 'success'
+          if not trusted_result:
               result, report = 'missing', None
           if result == 'missing' or report is None:
               # Out of credit, nothing was reviewed: neutral, neither passed nor
               # failed. Any other way to end without a report is a fault of the
               # review and fails.
-              if (read('result/credit.txt') or '').strip() == 'empty':
+              if trusted_result and (read('result/credit.txt') or '').strip() == 'empty':
                   finish('neutral', 'Kein API-Guthaben, das Review lief nicht.', run_url)
                   print('Kein Guthaben, Prüfung neutral abgeschlossen.')
               else:
@@ -2666,6 +2768,27 @@ jobs:
               return done.returncode == 0 and done.stdout.strip() == sha
 
 
+          def open_bot_threads():
+              """The open threads of this review at the pull request, by key: thread id and comment id;
+              None where they cannot be read."""
+              found_threads, cursor = {}, []
+              while True:
+                  done = api(['graphql', '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}',
+                              *cursor, '-f', 'query=' + THREADS])
+                  if done.returncode != 0:
+                      print(f'::warning::Die Threads ließen sich nicht lesen: {failure(done)}')
+                      return None
+                  page = json.loads(done.stdout)['data']['repository']['pullRequest']['reviewThreads']
+                  for thread in page['nodes']:
+                      first = (thread['comments']['nodes'] or [{}])[0]
+                      found = MARKER.match(first.get('body') or '')
+                      if found and not thread['isResolved'] and (first.get('author') or {}).get('login') == 'github-actions':
+                          found_threads[found.group(1)] = (thread['id'], first['fullDatabaseId'])
+                  if not page['pageInfo']['hasNextPage']:
+                      return found_threads
+                  cursor = ['-f', 'cursor=' + page['pageInfo']['endCursor']]
+
+
           def close_threads():
               """Closes, with a reply, the threads the report says are fixed or withdrawn; returns how many
               of them are still open afterwards. One somebody closed in the meantime counts as closed."""
@@ -2675,22 +2798,10 @@ jobs:
               if not head_is_current():
                   print('Der Head des PRs ist ein anderer oder nicht lesbar, es bleiben alle Threads offen.')
                   return len(closing)
-              open_threads, cursor = {}, []
-              while True:
-                  done = api(['graphql', '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}',
-                              *cursor, '-f', 'query=' + THREADS])
-                  if done.returncode != 0:
-                      print(f'::warning::Die Threads ließen sich nicht lesen, keiner wurde geschlossen: {failure(done)}')
-                      return len(closing)
-                  page = json.loads(done.stdout)['data']['repository']['pullRequest']['reviewThreads']
-                  for thread in page['nodes']:
-                      first = (thread['comments']['nodes'] or [{}])[0]
-                      found = MARKER.match(first.get('body') or '')
-                      if found and not thread['isResolved'] and (first.get('author') or {}).get('login') == 'github-actions':
-                          open_threads[found.group(1)] = (thread['id'], first['fullDatabaseId'])
-                  if not page['pageInfo']['hasNextPage']:
-                      break
-                  cursor = ['-f', 'cursor=' + page['pageInfo']['endCursor']]
+              open_threads = open_bot_threads()
+              if open_threads is None:
+                  print('::warning::Keiner der Threads wurde geschlossen.')
+                  return len(closing)
               to_close = [thread_key for thread_key in closing if thread_key in open_threads]
               closed = 0
               for thread_key in to_close:
@@ -2749,6 +2860,14 @@ jobs:
           private_failed = read('result/private-failed') is not None
           if private_failed:
               notes.append('Die privaten Befunde ließen sich nicht ablegen, siehe Lauf.')
+          # A clean result is approved only while no thread of this review
+          # stands open at the pull request right now, one somebody opened
+          # again after the run read them included.
+          if result == 'clean' and not notes:
+              still = open_bot_threads()
+              if still is None or still:
+                  notes.append('An diesem PR steht noch ein offener Thread dieses Reviews.' if still else
+                               'Die offenen Threads dieses Reviews ließen sich nicht lesen.')
           if notes and result == 'clean':
               result = 'unclear'
               # The last lines say what counts, as the parser writes them.
