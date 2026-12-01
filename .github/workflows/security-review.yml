@@ -284,7 +284,10 @@ jobs:
           # the prompt counts as a finding; one the pull request cleans or
           # deletes does not.
           "${diff[@]}" --numstat -z "$base_sha" HEAD > "$RUNNER_TEMP/numstat"
-          BASE="$base_sha" python3 - <<'PYTHON'
+          # Isolated, as every Python of this workflow: it runs in the checkout,
+          # where a json.py of the pull request would otherwise be imported
+          # before the standard library, outside any sandbox.
+          BASE="$base_sha" python3 -I - <<'PYTHON'
           import json
           import os
           import subprocess
@@ -308,7 +311,7 @@ jobs:
           temp = os.environ['RUNNER_TEMP']
           with open(os.path.join(temp, 'numstat'), 'rb') as handle:
               parts = handle.read().split(b'\0')
-          found, index = [], 0
+          found, index, before = [], 0, {}
           while index < len(parts):
               entry = parts[index]
               index += 1
@@ -318,6 +321,7 @@ jobs:
               if not path:
                   # A rename or a copy: the old path and the new one follow.
                   path = parts[index + 1] if index + 1 < len(parts) else b''
+                  before[path] = parts[index]
                   index += 2
               name = path.decode('utf-8', 'surrogateescape')
               if added == b'-' and deleted == b'-' and path and not name.lower().endswith(BINARY):
@@ -326,9 +330,10 @@ jobs:
           texts = []
           for path in found:
               # The same options as the diff above, with --text.
+              paths = [':(literal)' + os.fsdecode(name) for name in (before.get(path), path) if name]
               shown = subprocess.run(['git', '-c', 'core.quotePath=false', f'--attr-source={base}', 'diff',
-                                      '--ignore-submodules=none', '--text', base, 'HEAD', '--',
-                                      ':(literal)' + os.fsdecode(path)], capture_output=True, check=True)
+                                      '--ignore-submodules=none', '--text', base, 'HEAD', '--', *paths],
+                                     capture_output=True, check=True)
               texts.append(shown.stdout.replace(b'\0', '␀'.encode('utf-8')))
           if texts:
               with open(os.path.join('.security-review', 'binary.patch'), 'wb') as handle:
@@ -373,7 +378,7 @@ jobs:
       # for it; its two commits are only names for git.
       - name: Neuen Pin des Reviews belegen
         run: |
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import os
           import re
           import subprocess
@@ -567,7 +572,7 @@ jobs:
       # and the address only when it is a repository of the organisation.
       - name: Angehobene Submodule belegen
         run: |
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import os
           import re
           import subprocess
@@ -724,7 +729,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           mkdir -p "$RUNNER_TEMP/review-state"
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import json
           import os
           import re
@@ -873,8 +878,8 @@ jobs:
                           'category': instance.get('category') or '',
                           'file': (instance.get('location') or {}).get('path') or '',
                           'line': (instance.get('location') or {}).get('start_line') or 1,
-                          # In full: closing one alert uploads the others of its
-                          # category again with this text.
+                          # In full here; the call that checks the alerts gets
+                          # the first 8000 characters.
                           'text': (instance.get('message') or {}).get('text') or '',
                       })
               except (RuntimeError, KeyError, TypeError) as error:
@@ -1214,7 +1219,7 @@ jobs:
               --report-format json --report-path - \
             > "$triage/gitleaks.json" 2> "$triage/gitleaks.log" && echo 0 > "$triage/gitleaks.exit" \
             || echo "gitleaks endete mit Exit $?."
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import json
           import os
 
@@ -1719,7 +1724,7 @@ jobs:
           PRIVATE-ALERTS -->
           ALERTS
 
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import os
 
           if os.environ['TRUSTED'] == 'true':
@@ -2051,7 +2056,7 @@ jobs:
       - name: Bericht prüfen
         run: |
           mkdir -p "$RUNNER_TEMP/result" "$RUNNER_TEMP/private"
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import json
           import os
           import re
@@ -2345,7 +2350,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import base64
           import gzip
           import json
@@ -2564,7 +2569,7 @@ jobs:
           TRUSTED: ${{ needs.mode.outputs.trusted }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
-          python3 - <<'PYTHON'
+          python3 -I - <<'PYTHON'
           import json
           import os
           import re
