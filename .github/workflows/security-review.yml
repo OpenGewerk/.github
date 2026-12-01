@@ -1989,7 +1989,7 @@ jobs:
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
             output="$RUNNER_TEMP/claude-alerts.jsonl"
-            limit=(timeout 600)
+            limit=(timeout --kill-after=30 570)
             run_settings='{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
             # As the review by reading alone runs: no shell offered and none
             # allowed, so no scrub, which guards only what a shell would start,
@@ -2316,8 +2316,8 @@ jobs:
       # this pull request fixes stays open until the first review after its
       # merge sees the fix in the base. A finding with the place and title of
       # an open alert is not uploaded twice. Alerts uploaded
-      # before this change share one category per pull request; one of them
-      # is closed only where it is the last open alert of its category.
+      # before this change share one category per pull request and are closed
+      # by hand.
       # Should the upload fail, the public report still goes out, and the
       # check fails with the reason.
       - name: Private Befunde als Code-Scanning-Alerts ablegen
@@ -2447,26 +2447,27 @@ jobs:
                   'file': entry.get('file') or '',
                   'line': entry.get('line'),
               }]))
-          # Only a category the fixed alerts have to themselves is emptied. One
-          # that holds another open alert (from before this change, one per
-          # pull request) would have to be written again from what this run
-          # read, and a second run at the same time could undo the first; such
-          # an alert stays open, to be closed by hand.
-          shared = set()
-          for category in sorted({alert['category'] for alert in known if alert['number'] in fixed and alert['category']}):
-              if any(alert['category'] == category and alert['number'] not in fixed for alert in known):
-                  shared.add(category)
-                  continue
+          # Only a category of one finding, as this workflow makes them, is
+          # emptied: the alert it holds is the one this run checked. One from
+          # before this change, one per pull request, may hold others, also
+          # some this run never saw; its alerts stay open, to be closed by hand.
+          own = {alert['number'] for alert in known if alert['number'] in fixed
+                 and alert['category'].rstrip('/').count('/') == 2}
+          if fixed - own:
+              print(f'{len(fixed - own)} behobene stehen in einer Kategorie von früher und bleiben offen.')
+          fixed = own
+          for category in sorted({alert['category'] for alert in known if alert['number'] in fixed}):
               runs.append(analysis(category, []))
-          if shared:
-              kept = {alert['number'] for alert in known if alert['category'] in shared and alert['number'] in fixed}
-              print(f'{len(kept)} behobene teilen ihre Kategorie mit offenen und bleiben offen.')
-              fixed -= kept
           if not runs:
               print(f'Keine neuen privaten Befunde ({again} schon offen), keiner behoben.')
               sys.exit(0)
-          # GitHub takes at most 20 runs and 10 MB packed per upload.
+          # GitHub takes at most 20 runs and 10 MB packed per upload. All of
+          # them get eight minutes together, so that the public report is
+          # still handed on in time.
+          deadline = time.time() + 480
           for start in range(0, len(runs), 20):
+              if time.time() > deadline:
+                  give_up('Die Zeit für die privaten Befunde ist um, nicht alle sind abgelegt.')
               sarif = {'version': '2.1.0', '$schema': 'https://json.schemastore.org/sarif-2.1.0.json',
                        'runs': runs[start:start + 20]}
               packed = gzip.compress(json.dumps(sarif, ensure_ascii=False).encode('utf-8'))
@@ -2480,15 +2481,14 @@ jobs:
               if done.returncode != 0:
                   give_up('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
               # GitHub takes an upload before it processes it; only a processed
-              # one holds the alerts. Up to five minutes.
+              # one holds the alerts.
               upload_id = json.loads(done.stdout).get('id')
-              for _ in range(60):
+              status = 'unknown'
+              while time.time() < deadline:
                   time.sleep(5)
                   status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status').stdout.strip()
                   if status in ('complete', 'failed'):
                       break
-              else:
-                  status = 'unknown'
               if status != 'complete':
                   give_up(f'GitHub hat die privaten Befunde nicht verarbeitet ({status}).')
           print(f'{len(findings) - again} private Befunde abgelegt, {again} schon offen, {len(fixed)} behobene geschlossen.')
@@ -2500,6 +2500,8 @@ jobs:
           name: security-review
           path: ${{ runner.temp }}/result
           retention-days: 7
+          # A rerun of the review replaces the report of the attempt before.
+          overwrite: true
 
   publish:
     name: Ergebnis veröffentlichen
@@ -2555,7 +2557,7 @@ jobs:
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
               reviewThreads(first: 50, after: $cursor) {
                 pageInfo { hasNextPage endCursor }
-                nodes { id isResolved comments(first: 1) { nodes { databaseId author { login } body } } } } } } }'''
+                nodes { id isResolved comments(first: 1) { nodes { fullDatabaseId author { login } body } } } } } } }'''
           RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
           REOPEN = 'mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
           MARKER = re.compile(r'\A<!-- pr-security-review-thread key=([A-Za-z0-9.-]{1,64}) -->')
@@ -2651,7 +2653,7 @@ jobs:
                       first = (thread['comments']['nodes'] or [{}])[0]
                       found = MARKER.match(first.get('body') or '')
                       if found and not thread['isResolved'] and (first.get('author') or {}).get('login') == 'github-actions':
-                          open_threads[found.group(1)] = (thread['id'], first['databaseId'])
+                          open_threads[found.group(1)] = (thread['id'], first['fullDatabaseId'])
                   if not page['pageInfo']['hasNextPage']:
                       break
                   cursor = ['-f', 'cursor=' + page['pageInfo']['endCursor']]
@@ -2685,8 +2687,12 @@ jobs:
                   # A push during the closing itself: open again, the next run
                   # judges the thread on the newer head.
                   if not head_is_current():
-                      api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + REOPEN])
-                      print('Der PR hat inzwischen einen neueren Head, der Thread ist wieder offen.')
+                      if any(api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + REOPEN]).returncode == 0
+                             for _ in range(2)):
+                          print('Der PR hat inzwischen einen neueren Head, der Thread ist wieder offen.')
+                      else:
+                          print('::warning::Der PR hat einen neueren Head, ein Thread bleibt geschlossen und muss von Hand '
+                                'wieder geöffnet werden.')
                       break
                   closed += 1
               print(f'Geschlossene Threads: {closed} von {len(closing)} gemeldeten.')
@@ -2730,7 +2736,11 @@ jobs:
           # is what such text would aim for. It gets a comment instead. So does
           # one of a bot: its code is what a model wrote, after text that others
           # can have written, and its approval stays with a person.
-          if result != 'clean':
+          # A head the pull request has left gets no decision, only the report;
+          # the check stays on that head.
+          if not head_current:
+              event = 'COMMENT'
+          elif result != 'clean':
               event = 'REQUEST_CHANGES'
           elif os.environ['TRUSTED'] == 'true' and os.environ['AUTHOR_TYPE'] == 'User':
               event = 'APPROVE'
