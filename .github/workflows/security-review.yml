@@ -328,10 +328,23 @@ jobs:
               return shown.returncode == 0 and b'\0' in shown.stdout
 
 
-          listed = [path for path in found if nul_at_head(path)]
+          # Every changed file, not only those git took for binary: a NUL byte
+          # after the first 8000 bytes leaves a file text to git, and the byte
+          # then stands in diff.patch itself.
+          changed = subprocess.run(['git', '-c', 'core.quotePath=false', 'diff', '--ignore-submodules=none',
+                                    '--name-only', '--diff-filter=d', '-z', base, 'HEAD'],
+                                   capture_output=True, check=True).stdout.split(b'\0')
+          listed = [path for path in dict.fromkeys(found + [path for path in changed if path])
+                    if not os.fsdecode(path).lower().endswith(BINARY) and nul_at_head(path)]
           if listed:
               with open(os.path.join('.security-review', 'binary-files.txt'), 'wb') as handle:
                   handle.write(b''.join(path + b'\n' for path in listed))
+          # A NUL byte left in diff.patch would make a search skip the file.
+          with open(os.path.join('.security-review', 'diff.patch'), 'rb') as handle:
+              patch = handle.read()
+          if b'\0' in patch:
+              with open(os.path.join('.security-review', 'diff.patch'), 'wb') as handle:
+                  handle.write(patch.replace(b'\0', '␀'.encode('utf-8')))
           PYTHON
           echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
           echo "Geänderte Dateien: $(wc -l < .security-review/changed-files.txt)"
@@ -692,6 +705,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           mkdir -p "$RUNNER_TEMP/review-state"
           python3 - <<'PYTHON'
@@ -820,8 +834,11 @@ jobs:
                   print(f'Das Recht des Autors ließ sich nicht lesen: {error}')
           if writer:
               try:
+                  # Of the branch the private findings go to, which the upload
+                  # writes again when it closes one.
                   pages = api('--paginate', '--slurp',
-                              f'repos/{owner}/{name}/code-scanning/alerts?tool_name=PR-Security-Review&state=open&per_page=100')
+                              f'repos/{owner}/{name}/code-scanning/alerts?tool_name=PR-Security-Review&state=open'
+                              f'&ref=refs/heads/{os.environ.get("BASE_REF", "main")}&per_page=100')
                   for alert in (alert for page in pages for alert in page):
                       instance = alert.get('most_recent_instance') or {}
                       alerts.append({
@@ -1288,11 +1305,11 @@ jobs:
 
           - `diff.patch` und `changed-files.txt`: Diff und geänderte Dateien gegen die Basis. Was
             `diff.patch` nur als "Binary files differ" zeigt, obwohl die Endung kein Binärformat
-            nennt, steht mit `--text` in `binary.patch`, jedes NUL-Byte dort als ␀. Hält eine solche
-            Datei im Head noch ein NUL-Byte, steht sie zudem in `binary-files.txt`. Das ist ein Befund
-            der Korrektheit (Stufe wichtig): Ein NUL-Byte in Quelltext lässt jeden Diff die Zeilen
-            verschweigen. Ausgenommen ist Testmaterial, das erkennbar ein NUL-Byte braucht; dann sagst
-            du, wofür.
+            nennt, steht mit `--text` in `binary.patch`. Ein NUL-Byte steht in beiden Dateien als ␀.
+            Jede geänderte Datei ohne Binärformat, die im Head ein NUL-Byte hält, steht in
+            `binary-files.txt`. Das ist ein Befund der Korrektheit (Stufe wichtig): Ein NUL-Byte in
+            Quelltext lässt einen Diff die Zeilen verschweigen. Ausgenommen ist Testmaterial, das
+            erkennbar ein NUL-Byte braucht; dann sagst du, wofür.
           - `pinned-review-workflow.md`, nur wenn der PR den angehefteten Commit dieses Reviews ändert
             (`OpenGewerk/.github/.github/workflows/security-review.yml@<sha>`): ob der Commit auf `main`
             des öffentlichen Repositorys liegt, die Commits dazwischen, der Diff der Workflow-Datei und
@@ -1436,7 +1453,9 @@ jobs:
 
           **3) Dynamische Validierung**, soweit dieser Lauf sie erlaubt (siehe oben): für jeden
           plausiblen Kandidaten der PoC, der genau diese Schwachstelle auslöst, nur in der Sandbox und nie
-          gegen Produktion. Festgehalten werden der Angriff und die Anfrage zum Vergleich, von der er sich
+          gegen Produktion. Ein PoC ist hier am besten ein Test im Stil des Repositorys, der rot wird,
+          solange der Fehler besteht, oder eine Anfrage an die eigene Kopie; ein bestehender Test, der
+          den Fall abdeckt, zählt ebenso. Festgehalten werden der Angriff und die Anfrage zum Vergleich, von der er sich
           unterscheidet (ohne Anmeldung erfolgreich neben angemeldet, die Nutzlast neben einer harmlosen
           Variante). Für ein `ruled_out` zeigt eine Gegenkontrolle, dass die Eingabe, die durchkäme, wenn
           der Fehler echt wäre, abgewiesen wird, während eine harmlose Variante durchgeht. Das trennt "die
@@ -2221,6 +2240,8 @@ jobs:
       # review after its merge sees the fix in the base. Alerts uploaded
       # before 02.12.2026 share one category per pull request; closing one of
       # them uploads the others of that category again, as GitHub lists them.
+      # Should the upload fail, the public report still goes out, and the
+      # check fails with the reason.
       - name: Private Befunde als Code-Scanning-Alerts ablegen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2279,11 +2300,43 @@ jobs:
               }
 
 
+          repository = os.environ['GITHUB_REPOSITORY']
+          base_ref = os.environ['BASE_REF']
+
+
+          def gh(*args, data=None):
+              return subprocess.run(['gh', 'api', *args] + (['--input', '-'] if data is not None else []),
+                                    input=data, capture_output=True, text=True, encoding='utf-8')
+
+
+          def give_up(reason):
+              """The public report goes out all the same; the check fails, so that this is seen."""
+              print(reason)
+              with open(os.path.join(temp, 'result', 'private-failed'), 'w', encoding='utf-8') as handle:
+                  handle.write('1\n')
+              sys.exit(0)
+
+
           findings = load('private', 'findings.json')
           checked = load('private', 'alerts.json')
           known = load('review-state', 'alerts.json')
           runs = []
+          # A finding at a place where an open alert of this review already
+          # stands is no new alert: found again in a later run, it would be one
+          # more for the same thing. Unreadable, every finding goes up.
+          standing = set()
+          if findings:
+              done = gh('--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts?tool_name=PR-Security-Review'
+                        f'&state=open&ref=refs/heads/{base_ref}&per_page=100')
+              if done.returncode == 0:
+                  for alert in (alert for page in json.loads(done.stdout) for alert in page):
+                      place = (alert.get('most_recent_instance') or {}).get('location') or {}
+                      standing.add((place.get('path') or '', place.get('start_line') or 1))
+          again = 0
           for index, entry in enumerate(findings, 1):
+              if ((entry.get('file') or 'README.md'), line_of(entry.get('line'))) in standing:
+                  again += 1
+                  continue
               name = f'{key}-{index}'
               title = entry.get('title') or 'Befund'
               runs.append(analysis(f'pr-security-review/pr-{os.environ["PR_NUMBER"]}/{name}', [{
@@ -2295,6 +2348,16 @@ jobs:
                   'line': entry.get('line'),
               }]))
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
+          # Fixed in the base the head was cut from; closed only if the branch
+          # has not touched the file of the alert since, a revert among it.
+          if fixed:
+              done = gh(f'repos/{repository}/compare/{os.environ["BASE_SHA"]}...{base_ref}', '--jq', '[.files[].filename]')
+              touched = set(json.loads(done.stdout)) if done.returncode == 0 else None
+              kept = {alert['number'] for alert in known if alert['number'] in fixed
+                      and (touched is None or alert['file'] in touched)}
+              if kept:
+                  print(f'{len(kept)} behobene bleiben offen, bis ein Lauf ihre Datei auf dem aktuellen Stand der Basis sieht.')
+              fixed -= kept
           for category in sorted({alert['category'] for alert in known if alert['number'] in fixed and alert['category']}):
               runs.append(analysis(category, [{
                   'rule': alert['rule'],
@@ -2305,7 +2368,7 @@ jobs:
                   'line': alert['line'],
               } for alert in known if alert['category'] == category and alert['number'] not in fixed]))
           if not runs:
-              print('Keine privaten Befunde, keiner behoben.')
+              print(f'Keine neuen privaten Befunde ({again} schon offen), keiner behoben.')
               sys.exit(0)
           # GitHub takes at most 20 runs and 10 MB packed per upload.
           for start in range(0, len(runs), 20):
@@ -2313,35 +2376,27 @@ jobs:
                        'runs': runs[start:start + 20]}
               packed = gzip.compress(json.dumps(sarif, ensure_ascii=False).encode('utf-8'))
               if len(packed) > 10_000_000:
-                  print('Die privaten Befunde sind gepackt größer als 10 MB, GitHub nimmt sie so nicht an.')
-                  sys.exit(1)
+                  give_up('Die privaten Befunde sind gepackt größer als 10 MB, GitHub nimmt sie so nicht an.')
               # Through standard input, not an argument: a long finding would
               # pass the limit Linux sets for one argument.
-              upload = json.dumps({'commit_sha': os.environ['BASE_SHA'], 'ref': f'refs/heads/{os.environ["BASE_REF"]}',
-                                   'sarif': base64.b64encode(packed).decode('ascii')})
-              done = subprocess.run(['gh', 'api', '--method', 'POST',
-                                     f'repos/{os.environ["GITHUB_REPOSITORY"]}/code-scanning/sarifs', '--input', '-'],
-                                    input=upload, capture_output=True, text=True, encoding='utf-8')
+              done = gh('--method', 'POST', f'repos/{repository}/code-scanning/sarifs',
+                        data=json.dumps({'commit_sha': os.environ['BASE_SHA'], 'ref': f'refs/heads/{base_ref}',
+                                         'sarif': base64.b64encode(packed).decode('ascii')}))
               if done.returncode != 0:
-                  print('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
-                  sys.exit(1)
+                  give_up('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
               # GitHub takes an upload before it processes it; only a processed
-              # one holds the alerts. Up to five minutes, then the step fails
-              # rather than report what may not have happened.
+              # one holds the alerts. Up to five minutes.
               upload_id = json.loads(done.stdout).get('id')
               for _ in range(60):
                   time.sleep(5)
-                  done = subprocess.run(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/code-scanning/sarifs/{upload_id}',
-                                         '--jq', '.processing_status'], capture_output=True, text=True, encoding='utf-8')
-                  status = done.stdout.strip()
+                  status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status').stdout.strip()
                   if status in ('complete', 'failed'):
                       break
               else:
                   status = 'unknown'
               if status != 'complete':
-                  print(f'GitHub hat die privaten Befunde nicht verarbeitet ({status}).')
-                  sys.exit(1)
-          print(f'{len(findings)} private Befunde abgelegt, {len(fixed)} behobene geschlossen.')
+                  give_up(f'GitHub hat die privaten Befunde nicht verarbeitet ({status}).')
+          print(f'{len(findings) - again} private Befunde abgelegt, {again} schon offen, {len(fixed)} behobene geschlossen.')
           PYTHON
 
       - name: Ergebnis weitergeben
@@ -2456,11 +2511,95 @@ jobs:
                   print('Kein Bericht, Prüfung als gescheitert abgeschlossen.')
               sys.exit(0)
 
+          try:
+              threads = json.loads(read('result/threads.json') or '{}')
+          except ValueError:
+              threads = {}
+          new = threads.get('new') or []
+          known = threads.get('known') or []
+
+
+          def head_is_current():
+              """Whether this head is still the one of the pull request; a run of an older head, which a
+              newer push did not stop in time, must not close what the newer head may have brought back."""
+              done = api([f'repos/{repository}/pulls/{number}', '--jq', '.head.sha'])
+              return done.returncode == 0 and done.stdout.strip() == sha
+
+
+          def close_threads():
+              """Closes, with a reply, the threads the report says are fixed or withdrawn; returns how many
+              of them are still open afterwards. One somebody closed in the meantime counts as closed."""
+              closing = {entry['key']: entry for entry in known if entry.get('state') in ('fixed', 'withdrawn')}
+              if not closing:
+                  return 0
+              if not head_is_current():
+                  print('Der PR hat inzwischen einen neueren Head, es bleiben alle Threads offen.')
+                  return len(closing)
+              open_threads, cursor = {}, []
+              while True:
+                  done = api(['graphql', '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}',
+                              *cursor, '-f', 'query=' + THREADS])
+                  if done.returncode != 0:
+                      print(f'::warning::Die Threads ließen sich nicht lesen, keiner wurde geschlossen: {failure(done)}')
+                      return len(closing)
+                  page = json.loads(done.stdout)['data']['repository']['pullRequest']['reviewThreads']
+                  for thread in page['nodes']:
+                      first = (thread['comments']['nodes'] or [{}])[0]
+                      found = MARKER.match(first.get('body') or '')
+                      if found and not thread['isResolved'] and (first.get('author') or {}).get('login') == 'github-actions':
+                          open_threads[found.group(1)] = (thread['id'], first['databaseId'])
+                  if not page['pageInfo']['hasNextPage']:
+                      break
+                  cursor = ['-f', 'cursor=' + page['pageInfo']['endCursor']]
+              to_close = [thread_key for thread_key in closing if thread_key in open_threads]
+              closed = 0
+              for thread_key in to_close:
+                  # Asked again before each one: reading the threads takes time.
+                  if not head_is_current():
+                      print('Der PR hat inzwischen einen neueren Head, die übrigen Threads bleiben offen.')
+                      break
+                  entry = closing[thread_key]
+                  thread_id, comment_id = open_threads[thread_key]
+                  reply = (f'Behoben in {sha[:7]}.' if entry['state'] == 'fixed' else 'Zurückgezogen.')
+                  reply += f' {entry["note"]}' if entry.get('note') else ''
+                  done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/comments/{comment_id}/replies'],
+                             {'body': reply})
+                  # Without its reply a thread stays open: closed, it would hide
+                  # why, and no later run looks at it again.
+                  if done.returncode != 0:
+                      print(f'::warning::Antwort an einen Thread scheiterte, er bleibt offen: {failure(done)}')
+                      continue
+                  done = api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + RESOLVE])
+                  if done.returncode != 0:
+                      print(f'::warning::Ein Thread ließ sich nicht schließen: {failure(done)}')
+                      continue
+                  closed += 1
+              print(f'Geschlossene Threads: {closed} von {len(closing)} gemeldeten.')
+              return len(to_close) - closed
+
+
+          # Before the review: a clean result is approved only once every thread
+          # it says is fixed is closed. One that stays open makes it unclear.
+          left = close_threads()
+          notes = []
+          if left:
+              notes.append(f'{left} Thread(s), die der Bericht als behoben oder zurückgezogen meldet, '
+                           'ließen sich nicht schließen.')
+          # The private findings could not be stored: the report goes out all the
+          # same, but the check fails, so that it is seen.
+          private_failed = read('result/private-failed') is not None
+          if private_failed:
+              notes.append('Die privaten Befunde ließen sich nicht ablegen, siehe Lauf.')
+          if notes and result == 'clean':
+              result = 'unclear'
+
           if os.environ['TRUSTED'] == 'true':
               mode = 'Review mit Shell in der Sandbox.'
           else:
               mode = 'Review nur lesend: Der PR kommt von außen, nichts daraus wurde ausgeführt.'
-          body = f'<!-- pr-auto-review repo={repository} pr={number} sha={sha} -->\n\n> {mode} [Lauf]({run_url})\n\n{report}'
+          head = f'<!-- pr-auto-review repo={repository} pr={number} sha={sha} -->\n\n> {mode} [Lauf]({run_url})\n'
+          head += ''.join(f'>\n> {note}\n' for note in notes)
+          body = f'{head}\n{report}'
           if len(body.encode('utf-8')) > 65000:
               body = (body.encode('utf-8')[:64000].decode('utf-8', 'ignore')
                       + '\n\n(Gekürzt; der volle Bericht liegt am Lauf.)\n\nREVIEW_COMPLETE\n')
@@ -2478,27 +2617,24 @@ jobs:
           else:
               event = 'COMMENT'
 
-          try:
-              threads = json.loads(read('result/threads.json') or '{}')
-          except ValueError:
-              threads = {}
-          new = threads.get('new') or []
-          known = threads.get('known') or []
-
           # The lines of the head a comment can sit on: those of a hunk on the
           # new side, per file of the diff. A hunk there is one run of lines.
+          # Records end at a line feed only: a patch may hold other characters
+          # that end a line, inside its JSON string.
           files = {}
           done = api(['--paginate', f'repos/{repository}/pulls/{number}/files?per_page=100',
                       '--jq', '.[] | {filename, patch} | tojson'])
           if done.returncode != 0:
               print(f'Die Dateien des PRs ließen sich nicht lesen, Threads nur am Bericht: {failure(done)}')
-          for row in done.stdout.splitlines() if done.returncode == 0 else []:
+          for row in done.stdout.split('\n') if done.returncode == 0 else []:
+              if not row.strip():
+                  continue
               entry = json.loads(row)
               hunks, current, line = [], None, 0
               for text in (entry.get('patch') or '').split('\n'):
-                  head = re.match(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@', text)
-                  if head:
-                      line, current = int(head.group(1)), set()
+                  found = re.match(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@', text)
+                  if found:
+                      line, current = int(found.group(1)), set()
                       hunks.append(current)
                   elif current is not None and text[:1] in (' ', '+'):
                       current.add(line)
@@ -2571,7 +2707,9 @@ jobs:
                   refused += 1
                   print(f'Ein Kommentar ließ sich nicht anlegen: {failure(done)}')
 
-          if result == 'clean':
+          if private_failed:
+              finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.', review_url)
+          elif result == 'clean':
               finish('success', 'Keine Befunde.', review_url)
           elif result == 'findings':
               finish('failure', 'Befunde, siehe Review am PR.', review_url)
@@ -2579,55 +2717,6 @@ jobs:
               finish('failure', 'Ergebnis nicht eindeutig, Review am PR lesen.', review_url)
           print(f'Review gepostet: {review_url} ({result}, {event}). Neue Threads: {len(review.get("comments", []))} im Review, '
                 f'{len(single) - refused} einzeln, {refused} abgelehnt, {outside} ohne Stelle im Diff.')
-
-          # Threads the agent reports fixed or withdrawn are closed with a
-          # reply; one somebody closed in the meantime stays as it is.
-          closing = {entry['key']: entry for entry in known if entry.get('state') in ('fixed', 'withdrawn')}
-          if not closing:
-              sys.exit(0)
-          # Only while this head is still the one of the pull request: a run of
-          # an older head, which a newer push did not stop in time, must not
-          # close what the newer head may have brought back.
-          done = api([f'repos/{repository}/pulls/{number}', '--jq', '.head.sha'])
-          if done.returncode != 0 or done.stdout.strip() != sha:
-              print('Der PR hat inzwischen einen neueren Head, es bleiben alle Threads offen.')
-              sys.exit(0)
-          open_threads, cursor = {}, []
-          while True:
-              done = api(['graphql', '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}',
-                          *cursor, '-f', 'query=' + THREADS])
-              if done.returncode != 0:
-                  print(f'::warning::Die Threads ließen sich nicht lesen, keiner wurde geschlossen: {failure(done)}')
-                  sys.exit(0)
-              page = json.loads(done.stdout)['data']['repository']['pullRequest']['reviewThreads']
-              for thread in page['nodes']:
-                  first = (thread['comments']['nodes'] or [{}])[0]
-                  found = MARKER.match(first.get('body') or '')
-                  if found and not thread['isResolved'] and (first.get('author') or {}).get('login') == 'github-actions':
-                      open_threads[found.group(1)] = (thread['id'], first['databaseId'])
-              if not page['pageInfo']['hasNextPage']:
-                  break
-              cursor = ['-f', 'cursor=' + page['pageInfo']['endCursor']]
-          closed = 0
-          for thread_key, entry in closing.items():
-              if thread_key not in open_threads:
-                  continue
-              thread_id, comment_id = open_threads[thread_key]
-              reply = (f'Behoben in {sha[:7]}.' if entry['state'] == 'fixed' else 'Zurückgezogen.')
-              reply += f' {entry["note"]}' if entry.get('note') else ''
-              done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/comments/{comment_id}/replies'],
-                         {'body': reply})
-              # Without its reply a thread stays open: closed, it would hide
-              # why, and no later run looks at it again.
-              if done.returncode != 0:
-                  print(f'::warning::Antwort an einen Thread scheiterte, er bleibt offen: {failure(done)}')
-                  continue
-              done = api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + RESOLVE])
-              if done.returncode != 0:
-                  print(f'::warning::Ein Thread ließ sich nicht schließen: {failure(done)}')
-                  continue
-              closed += 1
-          print(f'Geschlossene Threads: {closed} von {len(closing)} gemeldeten.')
           PYTHON
 
   # A run stopped while the review ran, by a newer push for one, closes its
@@ -2637,7 +2726,7 @@ jobs:
   cancelled:
     name: Prüfung abbrechen
     needs: [mode, review, publish]
-    if: ${{ cancelled() && needs.mode.outputs.check != '' && needs.publish.result != 'success' }}
+    if: ${{ cancelled() && needs.mode.outputs.check != '' }}
     runs-on: ubuntu-latest
     permissions:
       checks: write
@@ -2646,7 +2735,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK_RUN: ${{ needs.mode.outputs.check }}
+        # The job before may have completed the check and then been stopped,
+        # while it posted comments; a completed check stays as it is.
         run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" = "completed" ]; then
+            echo "Die Prüfung ist schon abgeschlossen."
+            exit 0
+          fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
             -f status=completed -f conclusion=cancelled \
             -f 'output[title]=Review abgebrochen.' \
