@@ -349,6 +349,9 @@ jobs:
                   handle.write(patch.replace(b'\0', '␀'.encode('utf-8')))
           PYTHON
           echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
+          # Near enough to the start of the job, for the time the review step
+          # keeps free to publish its report.
+          echo "REVIEW_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
           echo "Geänderte Dateien: $(wc -l < .security-review/changed-files.txt)"
 
       # A pull request that moves the pin of this workflow hands the review a
@@ -845,9 +848,10 @@ jobs:
               try:
                   # Of the branch the private findings go to, which the upload
                   # writes again when it closes one.
-                  pages = api('--paginate', '--slurp',
-                              f'repos/{owner}/{name}/code-scanning/alerts?tool_name=PR-Security-Review&state=open'
-                              f'&ref=refs/heads/{os.environ.get("BASE_REF", "main")}&per_page=100')
+                  pages = api('--method', 'GET', '--paginate', '--slurp',
+                              f'repos/{owner}/{name}/code-scanning/alerts', '-f', 'tool_name=PR-Security-Review',
+                              '-f', 'state=open', '-f', f'ref=refs/heads/{os.environ.get("BASE_REF", "main")}',
+                              '-F', 'per_page=100')
                   for alert in (alert for page in pages for alert in page):
                       instance = alert.get('most_recent_instance') or {}
                       alerts.append({
@@ -1972,10 +1976,11 @@ jobs:
           # Grep and Glob alone, with no shell and so no sandbox, and only
           # inside that copy.
           # It must not cost the public review its time: it runs only while the
-          # step is younger than 50 minutes and for ten at most, so that the
-          # job, which allows 75, still parses and publishes the report.
+          # job is younger than 45 minutes and for ten at most, so that the job,
+          # which allows 75, keeps 20 for parsing, the private upload and
+          # handing the report on.
           elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-head" ] \
-            && [ "$SECONDS" -lt 3000 ]; then
+            && [ "$(( $(date +%s) - ${REVIEW_JOB_START:-0} ))" -lt 2700 ]; then
             fetch_token
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
@@ -2171,7 +2176,10 @@ jobs:
                   for entry in new if isinstance(new, list) else []:
                       line = number(entry.get('line')) if isinstance(entry, dict) else None
                       title = ' '.join(text(entry.get('title'), 300).split()) if line else ''
-                      path = text(entry.get('file'), 1000).strip() if line else ''
+                      # As written: a path may end in a blank, and a trimmed one
+                      # could name another file of the diff.
+                      path = text(entry.get('file'), 1000) if line else ''
+                      path = path if path.strip() else ''
                       # Fifty at most: a report is no reason for a flood of threads.
                       if not (line and title and path) or len(threads['new']) >= 50:
                           dropped_threads += 1
@@ -2301,8 +2309,8 @@ jobs:
       # this pull request fixes stays open until the first review after its
       # merge sees the fix in the base. A finding with the place and title of
       # an open alert is not uploaded twice. Alerts uploaded
-      # before this change share one category per pull request; closing one of
-      # them uploads the others of that category again, as GitHub lists them.
+      # before this change share one category per pull request; one of them
+      # is closed only where it is the last open alert of its category.
       # Should the upload fail, the public report still goes out, and the
       # check fails with the reason.
       - name: Private Befunde als Code-Scanning-Alerts ablegen
@@ -2405,8 +2413,9 @@ jobs:
 
           standing = set()
           if findings:
-              done = gh('--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts?tool_name=PR-Security-Review'
-                        f'&state=open&ref=refs/heads/{base_ref}&per_page=100')
+              done = gh('--method', 'GET', '--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts',
+                        '-f', 'tool_name=PR-Security-Review', '-f', 'state=open',
+                        '-f', f'ref=refs/heads/{base_ref}', '-F', 'per_page=100')
               if done.returncode == 0:
                   for alert in (alert for page in json.loads(done.stdout) for alert in page):
                       if alert.get('number') in fixed:
@@ -2429,15 +2438,21 @@ jobs:
                   'file': entry.get('file') or '',
                   'line': entry.get('line'),
               }]))
+          # Only a category the fixed alerts have to themselves is emptied. One
+          # that holds another open alert (from before this change, one per
+          # pull request) would have to be written again from what this run
+          # read, and a second run at the same time could undo the first; such
+          # an alert stays open, to be closed by hand.
+          shared = set()
           for category in sorted({alert['category'] for alert in known if alert['number'] in fixed and alert['category']}):
-              runs.append(analysis(category, [{
-                  'rule': alert['rule'],
-                  'title': alert['title'],
-                  'level': alert['level'],
-                  'message': alert['text'],
-                  'file': alert['file'],
-                  'line': alert['line'],
-              } for alert in known if alert['category'] == category and alert['number'] not in fixed]))
+              if any(alert['category'] == category and alert['number'] not in fixed for alert in known):
+                  shared.add(category)
+                  continue
+              runs.append(analysis(category, []))
+          if shared:
+              kept = {alert['number'] for alert in known if alert['category'] in shared and alert['number'] in fixed}
+              print(f'{len(kept)} behobene teilen ihre Kategorie mit offenen und bleiben offen.')
+              fixed -= kept
           if not runs:
               print(f'Keine neuen privaten Befunde ({again} schon offen), keiner behoben.')
               sys.exit(0)
@@ -2533,6 +2548,7 @@ jobs:
                 pageInfo { hasNextPage endCursor }
                 nodes { id isResolved comments(first: 1) { nodes { databaseId author { login } body } } } } } } }'''
           RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
+          REOPEN = 'mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
           MARKER = re.compile(r'\A<!-- pr-security-review-thread key=([A-Za-z0-9.-]{1,64}) -->')
 
 
@@ -2657,6 +2673,12 @@ jobs:
                   if done.returncode != 0:
                       print(f'::warning::Ein Thread ließ sich nicht schließen: {failure(done)}')
                       continue
+                  # A push during the closing itself: open again, the next run
+                  # judges the thread on the newer head.
+                  if not head_is_current():
+                      api(['graphql', '-f', f'id={thread_id}', '-f', 'query=' + REOPEN])
+                      print('Der PR hat inzwischen einen neueren Head, der Thread ist wieder offen.')
+                      break
                   closed += 1
               print(f'Geschlossene Threads: {closed} von {len(closing)} gemeldeten.')
               return len(to_close) - closed
@@ -2666,6 +2688,9 @@ jobs:
           # it says is fixed is closed. One that stays open makes it unclear.
           left = close_threads()
           notes = []
+          head_current = head_is_current()
+          if not head_current and new:
+              notes.append('Der PR hat inzwischen einen neueren Head; die Befunde dieses Laufs stehen nur hier, ohne Threads.')
           if left:
               notes.append(f'{left} Thread(s), die der Bericht als behoben oder zurückgezogen meldet, '
                            'ließen sich nicht schließen.')
@@ -2745,8 +2770,10 @@ jobs:
               return '\n'.join(parts)
 
 
-          inline, single, outside = [], [], 0
-          for index, entry in enumerate(new, 1):
+          # Lines of a head the pull request has left may no longer be in its
+          # diff; the findings then stand in the report alone.
+          inline, single, outside = [], [], 0 if head_current else len(new)
+          for index, entry in enumerate(new if head_current else [], 1):
               hunks = files.get(entry['file'])
               hunk = next((lines for lines in hunks or [] if entry['line'] in lines), None)
               if hunk is not None:
@@ -2822,10 +2849,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHECK_RUN: ${{ needs.mode.outputs.check }}
         # The job before may have completed the check and then been stopped,
-        # while it posted comments; a completed check stays as it is.
+        # while it posted comments; a completed check stays as it is, and one
+        # whose state cannot be read is left alone too.
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" = "completed" ]; then
-            echo "Die Prüfung ist schon abgeschlossen."
+          status=''
+          for attempt in 1 2 3; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" && break
+            sleep 10
+          done
+          if [ "$status" != "in_progress" ] && [ "$status" != "queued" ]; then
+            echo "Die Prüfung ist abgeschlossen oder nicht lesbar (${status:-unbekannt}), sie bleibt, wie sie ist."
             exit 0
           fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
