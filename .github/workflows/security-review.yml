@@ -65,7 +65,8 @@ name: Security-Review
 # Weaknesses the agent finds in code the pull request does not touch are not
 # published with the report: they become code scanning alerts on the base
 # branch, which in a public repository only people with write access see.
-# The review of a member is handed the open ones and closes those it finds
+# A call of its own after the review of a member checks the open ones, and
+# the workflow closes those it finds
 # fixed in the base. Findings at lines of the diff become threads at the pull
 # request, which the next run is handed and closes once they are fixed.
 #
@@ -284,15 +285,25 @@ jobs:
           # deletes does not.
           "${diff[@]}" --numstat -z "$base_sha" HEAD > "$RUNNER_TEMP/numstat"
           BASE="$base_sha" python3 - <<'PYTHON'
+          import json
           import os
           import subprocess
+
+          def one_line(name):
+              """A name from the pull request on one line of its own: what is not printable, a backslash
+              and a backtick escaped, JSON style; any other character stays as it is."""
+              return ''.join(character if character.isprintable() and character not in (chr(92), '`')
+                             else chr(92) + 'u0060' if character == '`' else json.dumps(character)[1:-1]
+                             for character in str(name))
+
 
           BINARY = (
               '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.heic',
               '.pdf', '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.br', '.zst', '.jar', '.wasm',
               '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.m4a', '.ogg', '.wav', '.webm',
               '.mov', '.xlsx', '.docx', '.pptx', '.odt', '.ods', '.sqlite', '.p12', '.pfx', '.der',
-              '.cer', '.icc', '.icm',
+              '.cer', '.icc', '.icm', '.tar', '.rar', '.xls', '.doc', '.ppt', '.mo', '.db', '.sqlite3',
+              '.jks', '.keystore', '.gpg',
           )
           temp = os.environ['RUNNER_TEMP']
           with open(os.path.join(temp, 'numstat'), 'rb') as handle:
@@ -340,7 +351,7 @@ jobs:
                     if not os.fsdecode(path).lower().endswith(BINARY) and nul_at_head(path)]
           if listed:
               with open(os.path.join('.security-review', 'binary-files.txt'), 'wb') as handle:
-                  handle.write(b''.join(path + b'\n' for path in listed))
+                  handle.write(''.join(one_line(os.fsdecode(path)) + chr(10) for path in listed).encode('utf-8'))
           # A NUL byte left in diff.patch would make a search skip the file.
           with open(os.path.join('.security-review', 'diff.patch'), 'rb') as handle:
               patch = handle.read()
@@ -1220,6 +1231,14 @@ jobs:
                   return None
 
 
+          def one_line(name):
+              """A name from the pull request on one line of its own: what is not printable, a backslash
+              and a backtick escaped, JSON style; any other character stays as it is."""
+              return ''.join(character if character.isprintable() and character not in (chr(92), '`')
+                             else chr(92) + 'u0060' if character == '`' else json.dumps(character)[1:-1]
+                             for character in str(name))
+
+
           def short(text, size=300):
               text = ' '.join(str(text or '').split())
               return text if len(text) <= size else text[:size] + ' ...'
@@ -1236,7 +1255,7 @@ jobs:
               lines.append(f'{len(results)} Treffer' + (f', die ersten {LIMIT}:' if len(results) > LIMIT else ':' if results else '.'))
               for hit in results[:LIMIT]:
                   extra = hit.get('extra') or {}
-                  lines.append(f'- `{hit.get("path")}:{(hit.get("start") or {}).get("line")}` {hit.get("check_id")}'
+                  lines.append(f'- `{one_line(hit.get("path"))}:{(hit.get("start") or {}).get("line")}` {hit.get("check_id")}'
                                f' ({extra.get("severity")}): {short(extra.get("message"))}')
               errors = semgrep.get('errors') or []
               if errors:
@@ -1256,7 +1275,7 @@ jobs:
               for hit in gitleaks[:LIMIT]:
                   path = str(hit.get('File') or '')
                   path = path[len('/src/'):] if path.startswith('/src/') else path
-                  lines.append(f'- `{path}:{hit.get("StartLine")}` {hit.get("RuleID")}: {short(hit.get("Description"))}')
+                  lines.append(f'- `{one_line(path)}:{hit.get("StartLine")}` {hit.get("RuleID")}: {short(hit.get("Description"))}')
           with open(target, 'w', encoding='utf-8', newline='\n') as handle:
               handle.write('\n'.join(lines) + '\n')
           print('Triage festgehalten.')
@@ -2639,7 +2658,7 @@ jobs:
               if not closing:
                   return 0
               if not head_is_current():
-                  print('Der PR hat inzwischen einen neueren Head, es bleiben alle Threads offen.')
+                  print('Der Head des PRs ist ein anderer oder nicht lesbar, es bleiben alle Threads offen.')
                   return len(closing)
               open_threads, cursor = {}, []
               while True:
@@ -2705,7 +2724,8 @@ jobs:
           notes = []
           head_current = head_is_current()
           if not head_current and new:
-              notes.append('Der PR hat inzwischen einen neueren Head; die Befunde dieses Laufs stehen nur hier, ohne Threads.')
+              notes.append('Der Head des PRs ist inzwischen ein anderer oder ließ sich nicht lesen; '
+                           'die Befunde dieses Laufs stehen nur hier, ohne Threads.')
           if left:
               notes.append(f'{left} Thread(s), die der Bericht als behoben oder zurückgezogen meldet, '
                            'ließen sich nicht schließen.')
