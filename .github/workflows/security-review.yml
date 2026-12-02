@@ -303,6 +303,7 @@ jobs:
           # where a json.py of the pull request would otherwise be imported
           # before the standard library, outside any sandbox.
           BASE="$base_sha" python3 -I - <<'PYTHON'
+          import hashlib
           import json
           import os
           import re
@@ -393,11 +394,22 @@ jobs:
               return not parses_as_script(data)
 
 
+          SCRIPT_CHECKS = {}
+
+
           def parses_as_script(data):
               """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
               require() runs a file of an unknown ending as a module where it has module syntax
               (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
               and .mjs so that no package.json decides how they are read."""
+              key = hashlib.sha256(data).digest()
+              if key not in SCRIPT_CHECKS:
+                  SCRIPT_CHECKS[key] = parses_as_script_once(data)
+              return SCRIPT_CHECKS[key]
+
+
+          def parses_as_script_once(data):
+              """One check of a blob, as parses_as_script describes it."""
               with tempfile.TemporaryDirectory() as folder:
                   for name in ('blob.cjs', 'blob.mjs'):
                       path = os.path.join(folder, name)
@@ -522,6 +534,7 @@ jobs:
       - name: Neuen Pin des Reviews belegen
         run: |
           python3 -I - <<'PYTHON'
+          import hashlib
           import os
           import re
           import subprocess
@@ -725,11 +738,22 @@ jobs:
               return not parses_as_script(data)
 
 
+          SCRIPT_CHECKS = {}
+
+
           def parses_as_script(data):
               """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
               require() runs a file of an unknown ending as a module where it has module syntax
               (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
               and .mjs so that no package.json decides how they are read."""
+              key = hashlib.sha256(data).digest()
+              if key not in SCRIPT_CHECKS:
+                  SCRIPT_CHECKS[key] = parses_as_script_once(data)
+              return SCRIPT_CHECKS[key]
+
+
+          def parses_as_script_once(data):
+              """One check of a blob, as parses_as_script describes it."""
               with tempfile.TemporaryDirectory() as folder:
                   for name in ('blob.cjs', 'blob.mjs'):
                       path = os.path.join(folder, name)
@@ -897,6 +921,7 @@ jobs:
       - name: Angehobene Submodule belegen
         run: |
           python3 -I - <<'PYTHON'
+          import hashlib
           import os
           import re
           import subprocess
@@ -1038,11 +1063,22 @@ jobs:
               return not parses_as_script(data)
 
 
+          SCRIPT_CHECKS = {}
+
+
           def parses_as_script(data):
               """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
               require() runs a file of an unknown ending as a module where it has module syntax
               (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
               and .mjs so that no package.json decides how they are read."""
+              key = hashlib.sha256(data).digest()
+              if key not in SCRIPT_CHECKS:
+                  SCRIPT_CHECKS[key] = parses_as_script_once(data)
+              return SCRIPT_CHECKS[key]
+
+
+          def parses_as_script_once(data):
+              """One check of a blob, as parses_as_script describes it."""
               with tempfile.TemporaryDirectory() as folder:
                   for name in ('blob.cjs', 'blob.mjs'):
                       path = os.path.join(folder, name)
@@ -1401,6 +1437,9 @@ jobs:
               except (RuntimeError, KeyError, TypeError) as error:
                   print(f'Private Befunde nicht lesbar: {error}')
           write(os.path.join(state, 'alerts.json'), alerts)
+          # Whether the author may write, for the step that stores private
+          # findings: only such a run counts as checked there.
+          write(os.path.join(state, 'writer.json'), writer)
 
           # The call that checks the alerts reads a copy of the base the diff
           # runs against: an alert closes on the base branch, so whether it is
@@ -2605,7 +2644,7 @@ jobs:
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
             output="$RUNNER_TEMP/claude-alerts.jsonl"
-            limit=(timeout --kill-after=30 570)
+            limit=(timeout --kill-after=30 540)
             run_settings='{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
             # As the review by reading alone runs: no shell offered and none
             # allowed, so no scrub, which guards only what a shell would start,
@@ -2901,7 +2940,7 @@ jobs:
               doubts.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
           # With findings or unclear, too, the report says that its threads
           # are missing.
-          if threads_unreadable and result != 'clean' and closing_lines:
+          if (threads_unreadable or re.search(threads_marker, body)) and result != 'clean' and closing_lines:
               closing_lines = ['Der Block für Threads war nicht lesbar; seine Threads stehen nicht am PR.', ''] + closing_lines
           if result == 'clean' and doubts:
               result = 'unclear'
@@ -3094,7 +3133,11 @@ jobs:
               return ' '.join((title or 'Befund').split()).casefold()
 
 
-          checked_run = os.environ.get('TRUSTED') == 'true' and os.environ.get('AUTHOR_TYPE') == 'User'
+          # Checked is a run of an author who may write to the repository, as
+          # the fetch before the agent found it; a member who may only read
+          # opens pull requests too, and the call that closes alerts is not
+          # for them. Without that record a run counts as from outside.
+          checked_run = load('review-state', 'writer.json') is True
           standing = set()
           if findings:
               done = gh('--method', 'GET', '--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts',
@@ -3127,7 +3170,7 @@ jobs:
               # without a place: its category ends in -extern, and the call
               # that checks alerts never gets it, so no such text can steer
               # which alerts close.
-              checked = os.environ.get('TRUSTED') == 'true' and os.environ.get('AUTHOR_TYPE') == 'User' and entry.get('file')
+              checked = checked_run and entry.get('file')
               name = f'{key}-{index}' + ('' if checked else '-extern')
               title = entry.get('title') or 'Befund'
               runs.append(analysis(f'pr-security-review/pr-{os.environ["PR_NUMBER"]}/{name}', [{
