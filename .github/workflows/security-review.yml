@@ -351,6 +351,12 @@ jobs:
                   return False
               if data is None:
                   return True
+              # A BMP of dark pixels may read as UTF-8; its size field and the
+              # size of its header say what it is.
+              if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
+                      and int.from_bytes(data[2:6], 'little') == len(data)
+                      and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
+                  return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM").
@@ -636,6 +642,12 @@ jobs:
                   return False
               if data is None:
                   return True
+              # A BMP of dark pixels may read as UTF-8; its size field and the
+              # size of its header say what it is.
+              if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
+                      and int.from_bytes(data[2:6], 'little') == len(data)
+                      and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
+                  return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM").
@@ -900,6 +912,12 @@ jobs:
               if ending is None:
                   return False
               if data is None:
+                  return True
+              # A BMP of dark pixels may read as UTF-8; its size field and the
+              # size of its header say what it is.
+              if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
+                      and int.from_bytes(data[2:6], 'little') == len(data)
+                      and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
@@ -1659,7 +1677,8 @@ jobs:
               lines.append('Kein Ergebnis; gitleaks lief nicht durch.')
           else:
               partial = '' if os.path.exists(os.path.join(triage, 'gitleaks.exit')) else ', unvollständig: gitleaks endete mit Fehler'
-              lines.append(f'{len(gitleaks)} Treffer{partial}' + (':' if gitleaks else '.'))
+              lines.append(f'{len(gitleaks)} Treffer{partial}'
+                           + (f', die ersten {LIMIT}:' if len(gitleaks) > LIMIT else ':' if gitleaks else '.'))
               for hit in gitleaks[:LIMIT]:
                   path = str(hit.get('File') or '')
                   path = path[len('/src/'):] if path.startswith('/src/') else path
@@ -1761,8 +1780,10 @@ jobs:
             nicht (ein PDF schon, ein Bild nicht), ist auch das ein Befund.
             Jede geänderte Datei ohne Binärformat, die im Head ein NUL-Byte hält, steht in
             `binary-files.txt`. Das ist ein Befund der Korrektheit (Stufe wichtig): Ein NUL-Byte in
-            Quelltext lässt einen Diff die Zeilen verschweigen. Ausgenommen ist Testmaterial, das
-            erkennbar ein NUL-Byte braucht; dann sagst du, wofür.
+            Quelltext lässt einen Diff die Zeilen verschweigen. Ausgenommen ist eine Datei, die
+            erkennbar ist, was ihre Endung sagt, auch wenn ihr Inhalt als Text lesbar ist (ein Archiv
+            aus Textdateien, eine kleine Datenbank), und Testmaterial, das erkennbar ein NUL-Byte
+            braucht; dann sagst du, wofür.
           - `pinned-review-workflow.md`, nur wenn der PR den angehefteten Commit dieses Reviews ändert
             (`OpenGewerk/.github/.github/workflows/security-review.yml@<sha>`): ob der Commit auf `main`
             des öffentlichen Repositorys liegt, die Commits dazwischen, der Diff der Workflow-Datei und
@@ -3013,7 +3034,6 @@ jobs:
           number = os.environ['PR_NUMBER']
           sha = os.environ['SHA']
           run_url = f'{os.environ["GITHUB_SERVER_URL"]}/{repository}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
-          key = f'{os.environ["GITHUB_RUN_ID"]}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
           THREADS = '''query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
               reviewThreads(first: 50, after: $cursor) {
@@ -3067,6 +3087,8 @@ jobs:
           result = (read('result/result.txt') or 'missing').strip()
           produced = (read('result/attempt.txt') or '').strip()
           produced = f'{os.environ["GITHUB_RUN_ID"]}-{produced if produced.isdigit() else os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
+          # The comments of a report carry its key too: a rerun of this job
+          # finds exactly those of the report it posts, none of another.
           report = read('result/report.md')
           # A report counts only from a review job that ended well and a
           # download that did: after a rerun, the artifact may still be the
@@ -3268,7 +3290,7 @@ jobs:
 
           def comment(index, entry, suggestion):
               label = ' · '.join(part for part in (entry.get('kind'), entry.get('severity')) if part)
-              parts = [f'<!-- pr-security-review-thread key={key}-{index} -->',
+              parts = [f'<!-- pr-security-review-thread key={produced}-{index} -->',
                        f'**{entry["title"]}**' + (f' ({label})' if label else ''), '', entry.get('body') or '']
               if suggestion and entry.get('suggestion') is not None:
                   marks = fence(entry['suggestion'])
@@ -3324,7 +3346,7 @@ jobs:
               review.pop('comments', None)
               seen = api(['--paginate', f'repos/{repository}/pulls/{number}/comments', '--jq',
                           f'.[] | select(.user.login == "github-actions[bot]") | .body | '
-                          f'capture("pr-security-review-thread key={os.environ["GITHUB_RUN_ID"]}-[0-9]+-(?<i>[0-9]+) ") | .i'])
+                          f'capture("pr-security-review-thread key={produced}-(?<i>[0-9]+) ") | .i'])
               present = set(seen.stdout.split()) if seen.returncode == 0 else None
 
               def index_of(item):
@@ -3361,14 +3383,15 @@ jobs:
                   refused += 1
                   print(f'Ein Kommentar ließ sich nicht anlegen: {failure(done)}')
 
+          missing = f' {refused} Kommentare fehlen, ein neuer Lauf dieses Jobs holt sie nach.' if refused else ''
           if private_failed:
-              finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.', review_url)
-          elif result == 'clean':
+              finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
+          elif result == 'clean' and not refused:
               finish('success', 'Keine Befunde.', review_url)
           elif result == 'findings':
-              finish('failure', 'Befunde, siehe Review am PR.', review_url)
+              finish('failure', 'Befunde, siehe Review am PR.' + missing, review_url)
           else:
-              finish('failure', 'Ergebnis nicht eindeutig, Review am PR lesen.', review_url)
+              finish('failure', 'Ergebnis nicht eindeutig, Review am PR lesen.' + missing, review_url)
           print(f'Review gepostet: {review_url} ({result}, {event}). Neue Threads: {len(review.get("comments", []))} im Review, '
                 f'{len(single) - refused} einzeln, {refused} abgelehnt, {outside} ohne Stelle im Diff.')
           PYTHON
