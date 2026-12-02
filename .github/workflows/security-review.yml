@@ -2056,7 +2056,9 @@ jobs:
 
           Der Block für Threads ist öffentlich. Jeder Befund aus "Sicherheit" und "Korrektheit" (ohne
           Hinweise) und jeder offene Punkt, dessen Stelle eine Zeile des Heads in einer Datei des Diffs
-          ist, wird ein neuer Thread an dieser Zeile; frühere Threads meldest du mit ihrem Schlüssel:
+          ist, wird ein neuer Thread an dieser Zeile; frühere Threads meldest du mit ihrem Schlüssel.
+          Eine Schwachstelle, die der PR weder einführt noch ändert noch neu erreichbar macht, gehört nie
+          hierher, auch nicht in einer Datei des Diffs; sie geht in den privaten Block:
 
           <!-- REVIEW-THREADS
           {"new": [{"file": "pfad/zur/datei.ts", "line": 42, "start_line": 40,
