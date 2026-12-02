@@ -1284,6 +1284,8 @@ jobs:
           # The first line of a thread of this review, written by the job that
           # publishes; a key in any other form is none of ours.
           MARKER = re.compile(r'\A<!-- pr-security-review-thread key=([A-Za-z0-9.-]{1,64}) -->\n?')
+          # Members of the organisation and collaborators of the repository,
+          # the same the first job trusts with a shell.
           MEMBERS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
           ISSUES = '''query($owner: String!, $name: String!, $number: Int!) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -2846,7 +2848,11 @@ jobs:
                   new = parsed.get('new', []) if isinstance(parsed, dict) else None
                   known = parsed.get('known', []) if isinstance(parsed, dict) else None
                   threads_unreadable = not isinstance(new, list) or not isinstance(known, list)
-                  for entry in new if isinstance(new, list) else []:
+                  # An unreadable block counts for nothing, not its readable half
+                  # either: it goes private below as a whole.
+                  if threads_unreadable:
+                      new = known = []
+                  for entry in new:
                       line = number(entry.get('line')) if isinstance(entry, dict) else None
                       title = ' '.join(text(entry.get('title'), 300).split()) if line else ''
                       # As written: a path may end in a blank, and a trimmed one
@@ -2878,7 +2884,7 @@ jobs:
                           # it; one that long goes.
                           'suggestion': suggestion if isinstance(suggestion, str) and len(suggestion) <= 20000 else None,
                       })
-                  for entry in known if isinstance(known, list) else []:
+                  for entry in known:
                       # A key that is no string would not even hash.
                       if (isinstance(entry, dict) and isinstance(entry.get('key'), str) and entry['key'] in thread_keys
                               and entry.get('state') in ('fixed', 'open', 'withdrawn')
