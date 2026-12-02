@@ -803,9 +803,17 @@ jobs:
                   return b':(literal)' + name
 
               def blob(name, commit=new):
+                  """The blob of a path at a commit; None where the commit has no file there (or a
+                  submodule). One it has and git cannot read (a partial clone that failed to fetch
+                  it) stops the step: it must not pass for a deleted file."""
                   shown = subprocess.run(['git', '-C', repository, 'cat-file', 'blob', commit.encode('ascii') + b':' + name],
                                          capture_output=True)
-                  return shown.stdout if shown.returncode == 0 else None
+                  if shown.returncode == 0:
+                      return shown.stdout
+                  entry = raw('ls-tree', '-z', commit, '--', spec(name))
+                  if entry and entry.split(b' ', 2)[1:2] == [b'blob']:
+                      raise RuntimeError(f'git kann {os.fsdecode(name)!r} in {commit} nicht lesen')
+                  return None
 
               scope = [b'--', *(spec(os.fsencode(path)) for path in paths)] if paths else []
               text = raw('diff', old, new, *scope)
@@ -1128,9 +1136,17 @@ jobs:
                   return b':(literal)' + name
 
               def blob(name, commit=new):
+                  """The blob of a path at a commit; None where the commit has no file there (or a
+                  submodule). One it has and git cannot read (a partial clone that failed to fetch
+                  it) stops the step: it must not pass for a deleted file."""
                   shown = subprocess.run(['git', '-C', repository, 'cat-file', 'blob', commit.encode('ascii') + b':' + name],
                                          capture_output=True)
-                  return shown.stdout if shown.returncode == 0 else None
+                  if shown.returncode == 0:
+                      return shown.stdout
+                  entry = raw('ls-tree', '-z', commit, '--', spec(name))
+                  if entry and entry.split(b' ', 2)[1:2] == [b'blob']:
+                      raise RuntimeError(f'git kann {os.fsdecode(name)!r} in {commit} nicht lesen')
+                  return None
 
               scope = [b'--', *(spec(os.fsencode(path)) for path in paths)] if paths else []
               text = raw('diff', old, new, *scope)
@@ -1383,9 +1399,12 @@ jobs:
                                           for reply in comments[1:]
                                           if reply.get('authorAssociation') in MEMBERS
                                           and (reply.get('author') or {}).get('login') != 'github-actions'],
-                              # More than a hundred comments: the later replies
-                              # are missing here, and the agent is told so.
-                              'replies_complete': thread['comments'].get('totalCount', 0) <= len(comments),
+                              # More than a hundred comments, or a reply cut at
+                              # 4000 characters: the rest is missing here, and
+                              # the agent is told so.
+                              'replies_complete': thread['comments'].get('totalCount', 0) <= len(comments)
+                                                  and not any(len(reply.get('body') or '') > 4000 for reply in comments[1:]
+                                                              if reply.get('authorAssociation') in MEMBERS),
                           })
                       if not found['pageInfo']['hasNextPage']:
                           break
@@ -2457,7 +2476,11 @@ jobs:
             local value
             value="$(curl -sS --fail --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r '.value // empty')" \
-              && [ -n "$value" ] && printf '%s' "$value" > "$token_file.next" && mv "$token_file.next" "$token_file"
+              && [ -n "$value" ] || return 1
+            # A file of its own for each fetch: the loop in the background and
+            # a fetch in front must not move each other's file.
+            local next
+            next="$(mktemp "$token_file.XXXXXX")" && printf '%s' "$value" > "$next" && mv "$next" "$token_file"
           }
           fetch_token
           # Under bash -e a failed refresh would end the loop for the rest of
@@ -3258,7 +3281,12 @@ jobs:
                   give_up('Die privaten Befunde ließen sich nicht hochladen: ' + (done.stderr or done.stdout).strip()[:300])
               # GitHub takes an upload before it processes it; only a processed
               # one holds the alerts.
-              upload_id = json.loads(done.stdout).get('id')
+              try:
+                  upload_id = json.loads(done.stdout).get('id')
+              except (ValueError, AttributeError):
+                  upload_id = None
+              if not upload_id:
+                  give_up('GitHub hat das Hochladen der privaten Befunde ohne Kennung beantwortet.')
               status = 'unknown'
               while time.monotonic() < deadline:
                   time.sleep(min(5, max(0, deadline - time.monotonic())))
