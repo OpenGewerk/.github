@@ -508,12 +508,14 @@ jobs:
                   blob = head_blob(path)
                   old_path = before.get(path, path)
                   old_blob = head_blob(old_path, os.environ['BASE'])
+                  head_text = blob is not None and not binary_format(os.fsdecode(path), blob)
                   # Either side that is text shows, so that text the pull
                   # request removes or replaces with an image shows as well.
-                  if ((blob is not None and not binary_format(os.fsdecode(path), blob))
-                          or (old_blob is not None and not binary_format(os.fsdecode(old_path), old_blob))):
+                  if head_text or (old_blob is not None and not binary_format(os.fsdecode(old_path), old_blob)):
                       found.append(path)
-                  elif blob is not None:
+                  # And a head of a binary format gets its text runs, also where
+                  # it replaced text.
+                  if blob is not None and not head_text:
                       formats.append(path)
           base = os.environ['BASE']
           texts = []
@@ -906,12 +908,14 @@ jobs:
                   if added == deleted == b'-' and names:
                       data = blob(names[-1])
                       before = blob(names[0], old)
+                      head_text = data is not None and not binary_format(os.fsdecode(names[-1]), data)
                       # Either side that is text shows, so that text the pull
                       # request removes or replaces with an image shows as well.
-                      if ((data is not None and not binary_format(os.fsdecode(names[-1]), data))
-                              or (before is not None and not binary_format(os.fsdecode(names[0]), before))):
+                      if head_text or (before is not None and not binary_format(os.fsdecode(names[0]), before)):
                           extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
-                      elif data is not None:
+                      # And a head of a binary format gets its text runs, also
+                      # where it replaced text.
+                      if data is not None and not head_text:
                           sections, cut = text_sections(data)
                           if sections:
                               note = ', gekürzt, die Datei hält mehr Text' if cut else ''
@@ -1280,12 +1284,14 @@ jobs:
                   if added == deleted == b'-' and names:
                       data = blob(names[-1])
                       before = blob(names[0], old)
+                      head_text = data is not None and not binary_format(os.fsdecode(names[-1]), data)
                       # Either side that is text shows, so that text the pull
                       # request removes or replaces with an image shows as well.
-                      if ((data is not None and not binary_format(os.fsdecode(names[-1]), data))
-                              or (before is not None and not binary_format(os.fsdecode(names[0]), before))):
+                      if head_text or (before is not None and not binary_format(os.fsdecode(names[0]), before)):
                           extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
-                      elif data is not None:
+                      # And a head of a binary format gets its text runs, also
+                      # where it replaced text.
+                      if data is not None and not head_text:
                           sections, cut = text_sections(data)
                           if sections:
                               note = ', gekürzt, die Datei hält mehr Text' if cut else ''
@@ -3058,9 +3064,10 @@ jobs:
                       line = number(entry.get('line')) if isinstance(entry, dict) else None
                       title = ' '.join(text(entry.get('title'), 300).split()) if line else ''
                       # As written: a path may end in a blank, and a trimmed one
-                      # could name another file of the diff.
-                      path = text(entry.get('file'), 1000) if line else ''
-                      path = path if path.strip() else ''
+                      # could name another file of the diff. Whole or not at all,
+                      # for the same reason: a longer one stays in the report alone.
+                      path = text(entry.get('file'), 1001) if line else ''
+                      path = path if path.strip() and len(path) <= 1000 else ''
                       # Fifty at most: a report is no reason for a flood of threads.
                       if not (line and title and path) or len(threads['new']) >= 50:
                           dropped_threads += 1
@@ -3836,7 +3843,8 @@ jobs:
 
           # Once more right before the decision: a push while the files were
           # read leaves this head without approval, request or threads.
-          if head_current and not head_is_current():
+          still_current = head_current and head_is_current()
+          if head_current and not still_current:
               event, inline, single = 'COMMENT', [], []
               outside = len(new)
               note = '> Der Head des PRs ist inzwischen ein anderer; dieser Bericht gilt dem alten.'
@@ -3916,8 +3924,14 @@ jobs:
               missing += f' {outside} Befunde liegen in Dateien, die GitHub nicht auflistet; sie stehen nur im Bericht.'
           if private_failed:
               finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
-          elif result == 'clean' and not absent:
+          elif result == 'clean' and not absent and still_current:
               finish('success', 'Keine Befunde.', review_url)
+          elif result == 'clean' and not absent:
+              # Clean, but for a comparison the pull request no longer has: a
+              # change of its base alone starts no new review, and a success
+              # would stand on its head for one nobody made.
+              finish('neutral', 'Keine Befunde, aber für einen älteren Stand des PRs; '
+                     'ein neuer Push oder Wiederöffnen prüft neu.', review_url)
           elif result == 'findings':
               finish('failure', 'Befunde, siehe Review am PR.' + missing, review_url)
           else:
@@ -3947,26 +3961,32 @@ jobs:
           CHECK_RUN: ${{ needs.mode.outputs.check }}
           STOPPED: ${{ contains(needs.*.result, 'cancelled') }}
         # The job before may have completed the check and then been stopped,
-        # while it posted comments; a completed check stays as it is, and one
-        # whose state cannot be read is left alone too.
+        # while it posted comments; a completed check stays as it is. Three
+        # tries, each after reading the state again, so that one refused call
+        # does not leave the check running for good and a check completed in
+        # between stays as it is; when none succeeds, this job fails.
         run: |
-          status=''
-          for _ in 1 2 3; do
-            status="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" && break
-            sleep 10
-          done
-          if [ "$status" != "in_progress" ] && [ "$status" != "queued" ]; then
-            echo "Die Prüfung ist abgeschlossen oder nicht lesbar (${status:-unbekannt}), sie bleibt, wie sie ist."
-            exit 0
-          fi
           if [ "$STOPPED" = "true" ]; then
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
-              -f status=completed -f conclusion=cancelled \
-              -f 'output[title]=Review abgebrochen.' \
-              -f 'output[summary]=Der Lauf wurde abgebrochen, etwa durch einen neueren Push.' > /dev/null
+            conclusion=cancelled
+            title='Review abgebrochen.'
+            summary='Der Lauf wurde abgebrochen, etwa durch einen neueren Push.'
           else
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
-              -f status=completed -f conclusion=failure \
-              -f 'output[title]=Review ohne Ergebnis, ein Job ist gescheitert.' \
-              -f 'output[summary]=Ein Job des Reviews ist gescheitert, bevor er die Prüfung abschließen konnte; siehe Lauf.' > /dev/null
+            conclusion=failure
+            title='Review ohne Ergebnis, ein Job ist gescheitert.'
+            summary='Ein Job des Reviews ist gescheitert, bevor er die Prüfung abschließen konnte; siehe Lauf.'
           fi
+          for attempt in 1 2 3; do
+            [ "$attempt" = 1 ] || sleep 10
+            status="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" --jq .status)" || continue
+            if [ "$status" != "in_progress" ] && [ "$status" != "queued" ]; then
+              echo "Die Prüfung ist abgeschlossen ($status), sie bleibt, wie sie ist."
+              exit 0
+            fi
+            if gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
+              -f status=completed -f conclusion="$conclusion" \
+              -f "output[title]=$title" -f "output[summary]=$summary" > /dev/null; then
+              exit 0
+            fi
+          done
+          echo "Die Prüfung ließ sich nicht abschließen."
+          exit 1
