@@ -2656,6 +2656,7 @@ jobs:
               npm_config_cache="$cache/npm" \
               npm_config_store_dir="$cache/pnpm-store" \
               XDG_CACHE_HOME="$cache/xdg" \
+              DISABLE_AUTOUPDATER=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
               "$@" \
               "${limit[@]}" claude -p --safe-mode --setting-sources user --strict-mcp-config --no-session-persistence \
                 --settings "$run_settings" \
@@ -3695,8 +3696,11 @@ jobs:
 
           def comment(index, entry, suggestion):
               label = ' · '.join(part for part in (entry.get('kind'), entry.get('severity')) if part)
+              # A suggestion only from its own field, checked against the lines
+              # it replaces: one the agent wrote into the text is shown as text.
+              body = re.sub(r'(?m)^([ \t]*(?:`{3,}|~{3,})[ \t]*)suggestion\b', r'\1text', entry.get('body') or '')
               parts = [f'<!-- pr-security-review-thread key={produced}-{index} -->',
-                       f'**{entry["title"]}**' + (f' ({label})' if label else ''), '', entry.get('body') or '']
+                       f'**{entry["title"]}**' + (f' ({label})' if label else ''), '', body]
               if suggestion and entry.get('suggestion') is not None:
                   marks = fence(entry['suggestion'])
                   parts += ['', f'{marks}suggestion', entry['suggestion'], marks]
