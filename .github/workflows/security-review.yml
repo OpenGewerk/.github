@@ -363,8 +363,9 @@ jobs:
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
               # tenths printable ASCII with a byte above 0x7f here and there.
+              # Vertical tab and form feed count as blanks, as in JavaScript.
               plain = data.replace(b'\0', b'')
-              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\x0b\x0c\r')) <= len(plain) // 10:
                   return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
@@ -378,11 +379,13 @@ jobs:
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              """The runs of printable text of 8 characters and more in a blob of a binary format, up
               to limit bytes, and whether more followed. A signature alone does not make a file that
               format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
               found, size = [], 0
-              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+              # Eight, so that code split by bytes above 0x7f in comments
+              # still shows: a comment and a name together are longer.
+              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
                   run = match.group()
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)])
@@ -660,8 +663,9 @@ jobs:
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
               # tenths printable ASCII with a byte above 0x7f here and there.
+              # Vertical tab and form feed count as blanks, as in JavaScript.
               plain = data.replace(b'\0', b'')
-              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\x0b\x0c\r')) <= len(plain) // 10:
                   return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
@@ -675,11 +679,13 @@ jobs:
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              """The runs of printable text of 8 characters and more in a blob of a binary format, up
               to limit bytes, and whether more followed. A signature alone does not make a file that
               format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
               found, size = [], 0
-              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+              # Eight, so that code split by bytes above 0x7f in comments
+              # still shows: a comment and a name together are longer.
+              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
                   run = match.group()
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)])
@@ -939,8 +945,9 @@ jobs:
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
               # tenths printable ASCII with a byte above 0x7f here and there.
+              # Vertical tab and form feed count as blanks, as in JavaScript.
               plain = data.replace(b'\0', b'')
-              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\x0b\x0c\r')) <= len(plain) // 10:
                   return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
@@ -954,11 +961,13 @@ jobs:
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 24 characters and more in a blob of a binary format, up
+              """The runs of printable text of 8 characters and more in a blob of a binary format, up
               to limit bytes, and whether more followed. A signature alone does not make a file that
               format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
               found, size = [], 0
-              for match in re.finditer(rb'[\t\n\r\x20-\x7e]{24,}', data):
+              # Eight, so that code split by bytes above 0x7f in comments
+              # still shows: a comment and a name together are longer.
+              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
                   run = match.group()
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)])
@@ -1796,9 +1805,12 @@ jobs:
             steht mit `--text` in `binary.patch`. Als Binärformat gilt eine Datei nur, wenn ihre Endung
             eines nennt und ihr Inhalt mit dessen Signatur beginnt; eine `logo.png` aus Text ist keines.
             Ein NUL-Byte steht in beiden Dateien als ␀. Was eine Datei eines Binärformats an Text hält
-            (Stellen ab 24 Zeichen), steht in `binary-text.txt`. Code darin ist ein Befund, ebenso eine
-            Stelle, die eine Datei mit der Endung eines Binärformats als Code lädt (`require`, `import`,
-            `eval`, ein `<script>`). Steht bei einer Datei "gekürzt" und erklärt ihr Format so viel Text
+            (Stellen ab 8 Zeichen), steht in `binary-text.txt`; zufällige Zeichenfolgen aus Bilddaten
+            gehören dazu. Code darin ist ein Befund, ebenso eine Stelle, die eine Datei mit der Endung
+            eines Binärformats als Code lädt (`require`, `import`, `eval`, ein `<script>`), und eine
+            geänderte Datei eines Binärformats, die schon vorhandener Code so lädt. Eine geänderte
+            `.wasm` oder `.jar` ist Code: Lässt sich nicht belegen, woraus sie gebaut ist, ist das ein
+            Befund. Steht bei einer Datei "gekürzt" und erklärt ihr Format so viel Text
             nicht (ein PDF schon, ein Bild nicht), ist auch das ein Befund.
             Jede geänderte Datei ohne Binärformat, die im Head ein NUL-Byte hält, steht in
             `binary-files.txt`. Das ist ein Befund der Korrektheit (Stufe wichtig): Ein NUL-Byte in
