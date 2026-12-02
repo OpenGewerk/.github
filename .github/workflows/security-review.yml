@@ -359,7 +359,11 @@ jobs:
                   return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
-              # an umlaut, a .bmp that starts with "BM").
+              # an umlaut, a .bmp that starts with "BM"), and so is what is nine
+              # tenths printable ASCII with a byte above 0x7f here and there.
+              plain = data.replace(b'\0', b'')
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+                  return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
                   return False
@@ -650,7 +654,11 @@ jobs:
                   return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
-              # an umlaut, a .bmp that starts with "BM").
+              # an umlaut, a .bmp that starts with "BM"), and so is what is nine
+              # tenths printable ASCII with a byte above 0x7f here and there.
+              plain = data.replace(b'\0', b'')
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+                  return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
                   return False
@@ -722,7 +730,9 @@ jobs:
                   data = blob(name)
                   if data is not None and b'\0' in data and not binary_format(os.fsdecode(name), data):
                       nul.append(os.fsdecode(name))
-              combined = (text + b''.join(extra)).replace(b'\0', chr(0x2400).encode('utf-8'))
+              # What git hid comes first: a diff cut for its length loses the
+              # ordinary part, which the agent can read in the submodule as well.
+              combined = (b''.join(extra) + text).replace(b'\0', chr(0x2400).encode('utf-8'))
               return combined.decode('utf-8', 'replace'), nul
 
 
@@ -921,7 +931,11 @@ jobs:
                   return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
-              # an umlaut, a .bmp that starts with "BM").
+              # an umlaut, a .bmp that starts with "BM"), and so is what is nine
+              # tenths printable ASCII with a byte above 0x7f here and there.
+              plain = data.replace(b'\0', b'')
+              if plain and len(plain.translate(None, bytes(range(32, 127)) + b'\t\n\r')) <= len(plain) // 10:
+                  return False
               try:
                   data.replace(b'\0', b'').decode('utf-8-sig')
                   return False
@@ -993,7 +1007,9 @@ jobs:
                   data = blob(name)
                   if data is not None and b'\0' in data and not binary_format(os.fsdecode(name), data):
                       nul.append(os.fsdecode(name))
-              combined = (text + b''.join(extra)).replace(b'\0', chr(0x2400).encode('utf-8'))
+              # What git hid comes first: a diff cut for its length loses the
+              # ordinary part, which the agent can read in the submodule as well.
+              combined = (b''.join(extra) + text).replace(b'\0', chr(0x2400).encode('utf-8'))
               return combined.decode('utf-8', 'replace'), nul
 
 
@@ -2872,6 +2888,16 @@ jobs:
 
 
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
+          # Only a category of one finding, as this workflow makes them, is
+          # emptied: the alert it holds is the one this run checked. One from
+          # before this change, one per pull request, may hold others, also
+          # some this run never saw; its alerts stay open, to be closed by hand,
+          # and count as standing below.
+          own = {alert['number'] for alert in known if alert['number'] in fixed
+                 and alert['category'].rstrip('/').count('/') == 2}
+          if fixed - own:
+              print(f'{len(fixed - own)} behobene stehen in einer Kategorie von früher und bleiben offen.')
+          fixed = own
           # Fixed in the base the head was cut from; closed only while that is
           # still the tip of the branch. A fix may sit in another file than the
           # alert, and a later commit may have reverted it; a review cut from
@@ -2927,15 +2953,6 @@ jobs:
                   'file': entry.get('file') or '',
                   'line': entry.get('line'),
               }]))
-          # Only a category of one finding, as this workflow makes them, is
-          # emptied: the alert it holds is the one this run checked. One from
-          # before this change, one per pull request, may hold others, also
-          # some this run never saw; its alerts stay open, to be closed by hand.
-          own = {alert['number'] for alert in known if alert['number'] in fixed
-                 and alert['category'].rstrip('/').count('/') == 2}
-          if fixed - own:
-              print(f'{len(fixed - own)} behobene stehen in einer Kategorie von früher und bleiben offen.')
-          fixed = own
           for category in sorted({alert['category'] for alert in known if alert['number'] in fixed}):
               runs.append(analysis(category, []))
           if not runs:
