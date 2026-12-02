@@ -1479,6 +1479,10 @@ jobs:
           # unclear (the event unread, issues unread, more than 50 issues, a
           # text cut short).
           gaps = []
+          # The issues the pull request closes whose text stays out (written
+          # from outside, or in a repository of another owner): the report
+          # names them.
+          outside_issues = []
           try:
               with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as handle:
                   pull = json.load(handle).get('pull_request') or {}
@@ -1513,6 +1517,7 @@ jobs:
                       else:
                           requirements += ['', f'## Issue {where}#{issue["number"]}',
                                            '', '(Von außerhalb der Organisation geschrieben; der Text ist hier nicht übernommen.)']
+                          outside_issues.append(f'{where}#{issue["number"]}')
                   if closing['totalCount'] > len(closing['nodes']):
                       # The rest is not read: a clean result is then unclear.
                       gaps.append('more than 50')
@@ -1625,6 +1630,7 @@ jobs:
           # Whether the author may write, for the step that stores private
           # findings: only such a run counts as checked there.
           write(os.path.join(state, 'writer.json'), writer)
+          write(os.path.join(state, 'issues-outside.json'), outside_issues)
 
           # The call that checks the alerts reads a copy of the base the diff
           # runs against: an alert closes on the base branch, so whether it is
@@ -2692,13 +2698,16 @@ jobs:
             deny_write=()
             # The folder of the helper scripts too: Claude Code starts programs
             # by name outside the sandbox, and the agent must leave none there.
-            # And the whole .git of the checkout: the git Claude Code runs
-            # outside the sandbox reads its configuration, that of submodules
-            # under .git/modules included, whose filters it would start; the
-            # agent only reads there, and the copy for tests has no .git.
+            # The tool cache both where the runner names it (RUNNER_TOOL_CACHE,
+            # on the runners of GitHub /opt/hostedtoolcache, where node and
+            # claude lie) and where a runner of one's own keeps it, beside the
+            # temp directory. Not the .git of the checkout: the sandbox lays a
+            # guard of its own over .git/config and creates a file in .git for
+            # it, and with .git locked it does not start at all
+            # (OpenGewerk/opengewerk#1177).
             for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool" \
-              "$GITHUB_WORKSPACE/pr/.security-review/bin" "$GITHUB_WORKSPACE/pr/.git"; do
-              if [ -e "$path" ]; then
+              "${RUNNER_TOOL_CACHE:-}" "$GITHUB_WORKSPACE/pr/.security-review/bin"; do
+              if [ -n "$path" ] && [ -e "$path" ]; then
                 deny_write+=("$path")
               fi
             done
@@ -2785,12 +2794,14 @@ jobs:
           # write there (deny_write above). Its scripts have names of their own.
           search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
           # Claude Code runs git itself, outside the sandbox, in a checkout the
-          # agent writes in. Two layers keep a configuration the agent leaves
-          # from starting anything there: the sandbox locks .git for the agent
-          # (above), and Claude Code runs its git with hooks and fsmonitor off
-          # and status without the work trees of submodules. The second is the
-          # pinned version's own (CLAUDE_CODE_VERSION) and clears any
-          # GIT_CONFIG_* of this environment: check it when raising the pin.
+          # agent writes in. Three layers keep a configuration the agent leaves
+          # from starting anything there: the sandbox guards .git/config itself;
+          # Claude Code runs its git with hooks and fsmonitor off and status
+          # without the work trees of submodules; and once the agent has used a
+          # tool, no second run starts in this checkout (used_tools below). The
+          # first two are the pinned version's own (CLAUDE_CODE_VERSION), and it
+          # clears any GIT_CONFIG_* of this environment: check them when raising
+          # the pin.
           # Check then too that it reads neither bunfig.toml nor .env from the
           # folder it starts in, the checkout of the pull request: a preload
           # that leaves a mark, an .env that names another API address.
@@ -3248,6 +3259,15 @@ jobs:
           if dropped_threads and result != 'clean' and closing_lines:
               closing_lines = [f'{dropped_threads} Befunde haben keinen Thread am PR (ohne Stelle oder über '
                                'die Grenze von 50); sie stehen nur in diesem Bericht.', ''] + closing_lines
+          # Issues the pull request closes whose text did not go to the review:
+          # named, so that a clean result does not read as measured against
+          # them. No doubt: a fix of a report from outside would never be clean.
+          outside = [entry for entry in load('issues-outside.json', []) if isinstance(entry, str)
+                     and re.fullmatch(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+', entry)][:50]
+          if outside and closing_lines:
+              closing_lines = ['Nicht gemessen an ' + ', '.join(outside) + ': Der Text ging nicht an das Review '
+                               '(von außerhalb der Organisation geschrieben oder aus einem fremden Repository).',
+                               ''] + closing_lines
           if result == 'clean' and doubts:
               result = 'unclear'
               # Published as what counts, with the reason, so that the report
