@@ -259,6 +259,14 @@ jobs:
           submodules: ${{ needs.mode.outputs.trusted == 'true' }}
           allow-unsafe-pr-checkout: ${{ needs.mode.outputs.trusted != 'true' && github.event.pull_request.head.repo.full_name != github.repository }}
 
+      # Before the diff: the check for scripts in binary files runs with the
+      # Node the review installs its tools with, not the one of the image,
+      # which may not know syntax a newer one runs. It reads nothing in pr.
+      - name: Node einrichten
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
       - name: Diff gegen die Basis festhalten
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -357,9 +365,9 @@ jobs:
               if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
-                  return True
+                  return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
-                  return True
+                  return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -390,10 +398,12 @@ jobs:
                   path = os.path.join(folder, 'blob.cjs')
                   with open(path, 'wb') as handle:
                       handle.write(data)
+                  # Without Node the check would pass every polyglot: the step
+                  # stops. A parse that takes a minute shows the file as text.
                   try:
                       done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except (OSError, subprocess.TimeoutExpired):
-                      return False
+                  except subprocess.TimeoutExpired:
+                      return True
                   return done.returncode == 0
 
 
@@ -678,9 +688,9 @@ jobs:
               if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
-                  return True
+                  return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
-                  return True
+                  return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -711,10 +721,12 @@ jobs:
                   path = os.path.join(folder, 'blob.cjs')
                   with open(path, 'wb') as handle:
                       handle.write(data)
+                  # Without Node the check would pass every polyglot: the step
+                  # stops. A parse that takes a minute shows the file as text.
                   try:
                       done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except (OSError, subprocess.TimeoutExpired):
-                      return False
+                  except subprocess.TimeoutExpired:
+                      return True
                   return done.returncode == 0
 
 
@@ -980,9 +992,9 @@ jobs:
               if (ending == '.bmp' and data[:2] == b'BM' and len(data) >= 26
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
-                  return True
+                  return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
-                  return True
+                  return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -1013,10 +1025,12 @@ jobs:
                   path = os.path.join(folder, 'blob.cjs')
                   with open(path, 'wb') as handle:
                       handle.write(data)
+                  # Without Node the check would pass every polyglot: the step
+                  # stops. A parse that takes a minute shows the file as text.
                   try:
                       done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except (OSError, subprocess.TimeoutExpired):
-                      return False
+                  except subprocess.TimeoutExpired:
+                      return True
                   return done.returncode == 0
 
 
@@ -1416,11 +1430,6 @@ jobs:
             echo "Im Checkout liegt noch ein symbolischer Link. Das Review läuft so nicht."
             exit 1
           fi
-
-      - name: Node einrichten
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
 
       - name: Claude Code installieren
         run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
@@ -2484,6 +2493,16 @@ jobs:
           # limits" (until 17.11.2026 without "workspace", which the check
           # missed, so the second account was never asked). Only error events
           # count, never text the agent wrote.
+          # Whether the run called a tool. Then the agent may have written in
+          # the checkout, and a second run would start Claude Code there outside
+          # the sandbox, its own git calls reading what the agent left (the
+          # configuration of a submodule, for one). A second account takes over
+          # only a run that never got that far; otherwise the check ends
+          # neutral, as without credit.
+          used_tools() {
+            jq -nR -e '[inputs | fromjson? | select(.type == "assistant") | .message.content[]?
+              | select(.type == "tool_use")] | length > 0' < "$output" > /dev/null
+          }
           out_of_credit() {
             jq -nR -e '[inputs | fromjson?] as $events
               | ([$events[] | select(.type == "result")] | last) as $result
@@ -2501,7 +2520,9 @@ jobs:
           run_review
           code=$?
           if out_of_credit; then
-            if [ -n "$FALLBACK_FEDERATION_RULE_ID" ] && [ -n "$FALLBACK_ORGANIZATION_ID" ] \
+            if used_tools; then
+              echo "Das erste Konto hatte kein Guthaben mehr, nachdem der Agent schon gearbeitet hatte; ein zweiter Lauf startet in diesem Checkout nicht."
+            elif [ -n "$FALLBACK_FEDERATION_RULE_ID" ] && [ -n "$FALLBACK_ORGANIZATION_ID" ] \
               && [ -n "$FALLBACK_SERVICE_ACCOUNT_ID" ] && [ -n "$FALLBACK_WORKSPACE_ID" ]; then
               echo "Das erste Konto hat kein Guthaben mehr, das Review läuft mit dem zweiten."
               # The token of the first run may be spent already; the second
@@ -2923,8 +2944,15 @@ jobs:
               return value if valid else 1
 
 
+          def clean(value):
+              """A text as UTF-8 can hold it: a lone surrogate the agent wrote becomes a question mark."""
+              return str(value).encode('utf-8', 'replace').decode('utf-8')
+
+
           def analysis(category, results):
               """One run of the tool; the slash at the end makes the whole id the category."""
+              results = [{key: clean(value) if isinstance(value, str) else value for key, value in item.items()}
+                         for item in results]
               rules = {}
               for item in results:
                   rules.setdefault(item['rule'], item['title'])
