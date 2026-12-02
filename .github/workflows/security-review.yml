@@ -374,6 +374,11 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
+              # format chunk say what it is.
+              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
+                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
+                  return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
               if ending == '.tar' and len(data) >= 512 and data[257:262] == b'ustar':
@@ -727,6 +732,11 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
+              # format chunk say what it is.
+              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
+                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
+                  return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
               if ending == '.tar' and len(data) >= 512 and data[257:262] == b'ustar':
@@ -1073,6 +1083,11 @@ jobs:
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
+                  return not parses_as_script(data)
+              # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
+              # format chunk say what it is.
+              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
+                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
                   return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
@@ -1425,7 +1440,8 @@ jobs:
                               'line': thread['line'] or thread['originalLine'],
                               'start_line': thread['startLine'],
                               'outdated': thread['isOutdated'],
-                              'text': first['body'][key.end():][:8000],
+                              # Whole: the workflow writes at most 20000 characters there.
+                              'text': first['body'][key.end():][:20000],
                               'replies': [{'author': (reply.get('author') or {}).get('login', ''),
                                            'text': (reply.get('body') or '')[:4000]}
                                           for reply in comments[1:]
@@ -2663,9 +2679,12 @@ jobs:
           # configuration of a submodule, for one). A second account takes over
           # only a run that never got that far; otherwise the check ends
           # neutral, as without credit.
+          # What cannot be read counts as used: no second run on a guess.
           used_tools() {
-            jq -nR -e '[inputs | fromjson? | select(.type == "assistant") | .message.content[]?
-              | select(.type == "tool_use")] | length > 0' < "$output" > /dev/null
+            local count
+            count="$(jq -nR '[inputs | fromjson? | select(.type == "assistant") | .message.content[]?
+              | select(.type == "tool_use")] | length' < "$output" 2> /dev/null)" || return 0
+            [ "$count" != "0" ]
           }
           out_of_credit() {
             jq -nR -e '[inputs | fromjson?] as $events
