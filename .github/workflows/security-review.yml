@@ -2497,8 +2497,12 @@ jobs:
             deny_write=()
             # The folder of the helper scripts too: Claude Code starts programs
             # by name outside the sandbox, and the agent must leave none there.
+            # And the whole .git of the checkout: the git Claude Code runs
+            # outside the sandbox reads its configuration, that of submodules
+            # under .git/modules included, whose filters it would start; the
+            # agent only reads there, and the copy for tests has no .git.
             for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool" \
-              "$GITHUB_WORKSPACE/pr/.security-review/bin"; do
+              "$GITHUB_WORKSPACE/pr/.security-review/bin" "$GITHUB_WORKSPACE/pr/.git"; do
               if [ -e "$path" ]; then
                 deny_write+=("$path")
               fi
@@ -2585,17 +2589,18 @@ jobs:
           # the second account above all. Its scripts have names of their own.
           search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
           # Claude Code runs git itself, outside the sandbox, in a checkout the
-          # agent writes in. A configuration the agent left there (that of a
-          # submodule, which the sandbox does not lock) must start nothing:
-          # the environment overrides fsmonitor and hooks for every git it
-          # starts, submodules included.
+          # agent writes in. The sandbox locks .git for the agent (above); on
+          # top, the environment turns off fsmonitor and hooks for every git
+          # Claude Code starts and has it leave submodules alone, so that the
+          # configuration a .git file of a submodule may point to is not read.
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
               CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="$scrub" \
-              GIT_CONFIG_COUNT=2 \
+              GIT_CONFIG_COUNT=3 \
               GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
               GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+              GIT_CONFIG_KEY_2=diff.ignoreSubmodules GIT_CONFIG_VALUE_2=all \
               COREPACK_HOME="$cache/corepack" \
               NODE_USE_ENV_PROXY=1 \
               PATH="$search_path" \
