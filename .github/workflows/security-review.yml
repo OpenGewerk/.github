@@ -506,7 +506,10 @@ jobs:
               shown = subprocess.run(['git', '-c', 'core.quotePath=false', f'--attr-source={base}', 'diff',
                                       '--ignore-submodules=none', '--text', base, 'HEAD', '--', *paths],
                                      capture_output=True, check=True)
-              texts.append(shown.stdout.replace(b'\0', '␀'.encode('utf-8')))
+              # UTF-8 throughout, as readable() writes it: a byte that is none
+              # stands as \xNN.
+              texts.append(shown.stdout.replace(b'\0', '␀'.encode('utf-8')).decode('utf-8', 'backslashreplace')
+                           .encode('utf-8'))
           if texts:
               with open(os.path.join('.security-review', 'binary.patch'), 'wb') as handle:
                   handle.write(b''.join(texts))
