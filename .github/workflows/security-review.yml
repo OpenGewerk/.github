@@ -2830,6 +2830,10 @@ jobs:
           # A configuration folder of its own for each call, where the sandbox
           # writes nothing: the settings and hooks a later call reads are never
           # what the agent of an earlier one left in the home of the runner.
+          # And git, which Claude Code starts outside the sandbox, looks for no
+          # repository above the folder the call starts in: the sandbox lets
+          # the agent write in /home/runner and /home/runner/work, and a .git
+          # it left there would otherwise be found from a folder without one.
           config_dir="$RUNNER_TEMP/claude-main"
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
@@ -2843,6 +2847,7 @@ jobs:
               XDG_CACHE_HOME="$cache/xdg" \
               DISABLE_AUTOUPDATER=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
               CLAUDE_CONFIG_DIR="$config_dir" \
+              GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" \
               "$@" \
               "${limit[@]}" claude -p --safe-mode --setting-sources user --strict-mcp-config --no-session-persistence \
                 --settings "$run_settings" \
@@ -2960,6 +2965,10 @@ jobs:
             search_path="$PATH"
             cache="$RUNNER_TEMP/alerts-cache"
             config_dir="$RUNNER_TEMP/claude-alerts"
+            # An empty repository of its own, so that git stops there even where
+            # Claude Code would not pass the ceiling on; no template, no hooks,
+            # and none of the configuration in the home of the runner.
+            HOME="$tool_home" GIT_CONFIG_NOSYSTEM=1 git init -q --template= "$RUNNER_TEMP/alerts-base"
             (cd "$RUNNER_TEMP/alerts-base" && scrub=0 && run_review "${account[@]}")
             echo "Die Prüfung der privaten Befunde endete mit Exit $?."
           fi
