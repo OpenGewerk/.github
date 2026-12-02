@@ -297,6 +297,7 @@ jobs:
           import os
           import re
           import subprocess
+          import tempfile
 
           def one_line(name):
               """A name from the pull request on one line of its own: what is not printable, a backslash
@@ -372,27 +373,47 @@ jobs:
                   return False
               except UnicodeDecodeError:
                   pass
-              if SIGNATURES[ending] is None:
-                  return True
-              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
-                         for alternative in SIGNATURES[ending])
+              if SIGNATURES[ending] is not None and not any(
+                      all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                      for alternative in SIGNATURES[ending]):
+                  return False
+              # A file Node would take for a script is code, whatever its
+              # signature: require() runs a file of an unknown ending as one,
+              # and no count of bytes tells a polyglot from an image.
+              return not parses_as_script(data)
+
+
+          def parses_as_script(data):
+              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
+              folder of its own, named .cjs so that no package.json decides how it is read."""
+              with tempfile.TemporaryDirectory() as folder:
+                  path = os.path.join(folder, 'blob.cjs')
+                  with open(path, 'wb') as handle:
+                      handle.write(data)
+                  try:
+                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
+                  except (OSError, subprocess.TimeoutExpired):
+                      return False
+                  return done.returncode == 0
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 8 characters and more in a blob of a binary format, up
-              to limit bytes, and whether more followed. A signature alone does not make a file that
-              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              """The runs of text of 8 characters and more in a blob of a binary format, up to limit
+              bytes, and whether more followed: what such a file holds besides its format. Read as
+              UTF-8, so that letters and blanks beyond ASCII do not split a run; only control
+              characters and bytes that are no UTF-8 do."""
               found, size = [], 0
-              # Eight, so that code split by bytes above 0x7f in comments
-              # still shows: a comment and a name together are longer.
-              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
-                  run = match.group()
+              text = data.decode('utf-8', 'surrogateescape')
+              for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
+                  run = match.group().encode('utf-8')
                   if size + len(run) > limit:
-                      found.append(run[:max(limit - size, 0)])
+                      found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
                   found.append(run)
                   size += len(run) + 1
               return b'\n'.join(found), False
+
+
           def head_blob(path, commit='HEAD'):
               """The blob of a path at the head (or another commit); None for a path gone from it."""
               shown = subprocess.run(['git', 'cat-file', 'blob', commit + ':' + os.fsdecode(path)], capture_output=True)
@@ -483,6 +504,7 @@ jobs:
           import os
           import re
           import subprocess
+          import tempfile
 
           review = os.path.join('pr', '.security-review')
           target = 'opengewerk/.github/.github/workflows/security-review.yml@'
@@ -672,27 +694,46 @@ jobs:
                   return False
               except UnicodeDecodeError:
                   pass
-              if SIGNATURES[ending] is None:
-                  return True
-              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
-                         for alternative in SIGNATURES[ending])
+              if SIGNATURES[ending] is not None and not any(
+                      all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                      for alternative in SIGNATURES[ending]):
+                  return False
+              # A file Node would take for a script is code, whatever its
+              # signature: require() runs a file of an unknown ending as one,
+              # and no count of bytes tells a polyglot from an image.
+              return not parses_as_script(data)
+
+
+          def parses_as_script(data):
+              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
+              folder of its own, named .cjs so that no package.json decides how it is read."""
+              with tempfile.TemporaryDirectory() as folder:
+                  path = os.path.join(folder, 'blob.cjs')
+                  with open(path, 'wb') as handle:
+                      handle.write(data)
+                  try:
+                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
+                  except (OSError, subprocess.TimeoutExpired):
+                      return False
+                  return done.returncode == 0
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 8 characters and more in a blob of a binary format, up
-              to limit bytes, and whether more followed. A signature alone does not make a file that
-              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              """The runs of text of 8 characters and more in a blob of a binary format, up to limit
+              bytes, and whether more followed: what such a file holds besides its format. Read as
+              UTF-8, so that letters and blanks beyond ASCII do not split a run; only control
+              characters and bytes that are no UTF-8 do."""
               found, size = [], 0
-              # Eight, so that code split by bytes above 0x7f in comments
-              # still shows: a comment and a name together are longer.
-              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
-                  run = match.group()
+              text = data.decode('utf-8', 'surrogateescape')
+              for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
+                  run = match.group().encode('utf-8')
                   if size + len(run) > limit:
-                      found.append(run[:max(limit - size, 0)])
+                      found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
                   found.append(run)
                   size += len(run) + 1
               return b'\n'.join(found), False
+
 
 
           def readable(repository, old, new, *paths):
@@ -827,6 +868,7 @@ jobs:
           import os
           import re
           import subprocess
+          import tempfile
 
           review = os.path.join('pr', '.security-review')
           ours = re.compile(r'^https://github\.com/(?i:opengewerk)/[A-Za-z0-9._-]+$')
@@ -954,27 +996,46 @@ jobs:
                   return False
               except UnicodeDecodeError:
                   pass
-              if SIGNATURES[ending] is None:
-                  return True
-              return any(all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
-                         for alternative in SIGNATURES[ending])
+              if SIGNATURES[ending] is not None and not any(
+                      all(data[offset:offset + len(magic)] == magic for offset, magic in alternative)
+                      for alternative in SIGNATURES[ending]):
+                  return False
+              # A file Node would take for a script is code, whatever its
+              # signature: require() runs a file of an unknown ending as one,
+              # and no count of bytes tells a polyglot from an image.
+              return not parses_as_script(data)
+
+
+          def parses_as_script(data):
+              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
+              folder of its own, named .cjs so that no package.json decides how it is read."""
+              with tempfile.TemporaryDirectory() as folder:
+                  path = os.path.join(folder, 'blob.cjs')
+                  with open(path, 'wb') as handle:
+                      handle.write(data)
+                  try:
+                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
+                  except (OSError, subprocess.TimeoutExpired):
+                      return False
+                  return done.returncode == 0
 
 
           def text_sections(data, limit=262144):
-              """The runs of printable text of 8 characters and more in a blob of a binary format, up
-              to limit bytes, and whether more followed. A signature alone does not make a file that
-              format (GIF89a is a name in JavaScript); what it holds as text besides stands here."""
+              """The runs of text of 8 characters and more in a blob of a binary format, up to limit
+              bytes, and whether more followed: what such a file holds besides its format. Read as
+              UTF-8, so that letters and blanks beyond ASCII do not split a run; only control
+              characters and bytes that are no UTF-8 do."""
               found, size = [], 0
-              # Eight, so that code split by bytes above 0x7f in comments
-              # still shows: a comment and a name together are longer.
-              for match in re.finditer(rb'[\t\n\x0b\x0c\r\x20-\x7e]{8,}', data):
-                  run = match.group()
+              text = data.decode('utf-8', 'surrogateescape')
+              for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
+                  run = match.group().encode('utf-8')
                   if size + len(run) > limit:
-                      found.append(run[:max(limit - size, 0)])
+                      found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
                   found.append(run)
                   size += len(run) + 1
               return b'\n'.join(found), False
+
 
 
           def readable(repository, old, new, *paths):
