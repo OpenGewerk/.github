@@ -1639,7 +1639,10 @@ jobs:
             # What git knows as the content of the checkout, its submodules included:
             # over names it protects the sandbox lays devices that cannot be copied,
             # and what an installation in the checkout left behind is not wanted.
+            # Not what the pull request tracks under .security-review: the
+            # workflow replaced that folder before, and tar would stop at it.
             git -C "$checkout" ls-files -z --recurse-submodules \
+              | { grep -z -v -e '^\.security-review/' -e '^\.security-review$' || true; } \
               | tar -C "$checkout" --null --no-recursion -T - -cf - | tar -C "$work" -xf -
             touch "$review/cache/work.copied"
           fi
@@ -3093,14 +3096,15 @@ jobs:
           with open(os.path.join(temp, 'result', 'attempt.txt'), 'w', encoding='utf-8', errors='replace') as handle:
               handle.write(os.environ.get('GITHUB_RUN_ATTEMPT', '1') + '\n')
           # Fifty private findings at most, as for threads: what follows goes
-          # into one more, so that a report steered into many makes no flood
-          # of alerts and loses nothing.
+          # into collected ones of 60000 characters each, so that a report
+          # steered into many makes no flood of alerts and loses nothing.
           if len(private) > 50:
               rest = private[50:]
-              private = private[:50] + [{'file': '', 'line': 1, 'title': f'{len(rest)} weitere private Befunde, zusammengefasst',
-                                         'severity': 'medium',
-                                         'description': '\n\n'.join(f'{entry.get("title")}: {entry.get("description")}'
-                                                                  for entry in rest)[:60000]}]
+              collected = '\n\n'.join(f'{entry.get("title")}: {entry.get("description")}' for entry in rest)
+              pieces = [collected[offset:offset + 60000] for offset in range(0, len(collected), 60000)]
+              private = private[:50] + [{'file': '', 'line': 1, 'severity': 'medium', 'description': piece,
+                                         'title': f'{len(rest)} weitere private Befunde, zusammengefasst, Teil {number} von {len(pieces)}'}
+                                        for number, piece in enumerate(pieces, 1)]
           with open(os.path.join(temp, 'private', 'findings.json'), 'w', encoding='utf-8', errors='replace') as handle:
               json.dump(private, handle)
           with open(os.path.join(temp, 'private', 'alerts.json'), 'w', encoding='utf-8', errors='replace') as handle:
