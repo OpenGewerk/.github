@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # The actions in the workflows, each pinned to a commit: a pin that nobody
+  # moves keeps its version forever, and Dependabot moves the commit and the
+  # comment with the version.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

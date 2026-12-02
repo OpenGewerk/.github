@@ -457,7 +457,9 @@ jobs:
               found, size = [], 0
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
-                  run = match.group().encode('utf-8')
+                  # Each line behind "| ", so that no line of a file passes for
+                  # the heading of another one.
+                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -823,7 +825,9 @@ jobs:
               found, size = [], 0
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
-                  run = match.group().encode('utf-8')
+                  # Each line behind "| ", so that no line of a file passes for
+                  # the heading of another one.
+                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -1180,7 +1184,9 @@ jobs:
               found, size = [], 0
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
-                  run = match.group().encode('utf-8')
+                  # Each line behind "| ", so that no line of a file passes for
+                  # the heading of another one.
+                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -1458,8 +1464,9 @@ jobs:
                               'line': thread['line'] or thread['originalLine'],
                               'start_line': thread['startLine'],
                               'outdated': thread['isOutdated'],
-                              # Whole: the workflow writes at most 20000 characters there.
-                              'text': first['body'][key.end():][:20000],
+                              # Whole: the workflow writes a text and a suggestion of
+                              # 20000 characters each at most there, and its frame.
+                              'text': first['body'][key.end():][:45000],
                               'replies': [{'author': (reply.get('author') or {}).get('login', ''),
                                            'text': (reply.get('body') or '')[:4000]}
                                           for reply in comments[1:]
@@ -2064,7 +2071,8 @@ jobs:
             eines nennt und ihr Inhalt mit dessen Signatur beginnt; eine `logo.png` aus Text ist keines.
             Ein NUL-Byte steht in beiden Dateien als ␀. Was eine Datei eines Binärformats an Text hält
             (Stellen ab 8 Zeichen), steht in `binary-text.txt`; zufällige Zeichenfolgen aus Bilddaten
-            gehören dazu. Code darin ist ein Befund, ebenso eine Stelle, die eine Datei mit der Endung
+            gehören dazu. Jede Zeile einer Textstelle beginnt dort mit `| `, die Überschrift einer Datei
+            mit `== `. Code darin ist ein Befund, ebenso eine Stelle, die eine Datei mit der Endung
             eines Binärformats als Code lädt (`require`, `import`, `eval`, ein `<script>`), und eine
             geänderte Datei eines Binärformats, die schon vorhandener Code so lädt. Eine geänderte
             `.wasm` oder `.jar` ist Code: Lässt sich nicht belegen, woraus sie gebaut ist, ist das ein
