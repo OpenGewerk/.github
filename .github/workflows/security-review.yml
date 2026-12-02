@@ -2315,7 +2315,8 @@ jobs:
             "severity": "high|medium|low", "description": "Was, warum, wie zu prüfen"}]
           PRIVATE-FINDINGS -->
 
-          Jeder Eintrag wird ein Code-Scanning-Alert, den nur sieht, wer im Repository schreiben darf.
+          Jeder Eintrag wird ein Code-Scanning-Alert, den nur sieht, wer im Repository schreiben darf;
+          steht an derselben Stelle schon ein offener mit demselben Titel, bleibt es bei diesem.
           PROMPT
 
           # The call after the review that checks the open private findings of
@@ -3720,13 +3721,14 @@ jobs:
           PYTHON
 
   # A run stopped while the review ran, by a newer push for one, closes its
-  # check as cancelled; without this it would stay in progress on that head
-  # for good. Nothing is published, and a check the job before completed
-  # stays as it is.
+  # check as cancelled, and one whose publishing job failed before it got to
+  # the check closes it as failed; without this it would stay in progress on
+  # that head for good. Nothing is published, and a check the job before
+  # completed stays as it is.
   cancelled:
     name: Prüfung abbrechen
     needs: [mode, review, publish]
-    if: ${{ cancelled() && needs.mode.outputs.check != '' }}
+    if: ${{ (cancelled() || failure()) && needs.mode.outputs.check != '' }}
     runs-on: ubuntu-latest
     permissions:
       checks: write
@@ -3735,6 +3737,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK_RUN: ${{ needs.mode.outputs.check }}
+          STOPPED: ${{ contains(needs.*.result, 'cancelled') }}
         # The job before may have completed the check and then been stopped,
         # while it posted comments; a completed check stays as it is, and one
         # whose state cannot be read is left alone too.
@@ -3748,7 +3751,14 @@ jobs:
             echo "Die Prüfung ist abgeschlossen oder nicht lesbar (${status:-unbekannt}), sie bleibt, wie sie ist."
             exit 0
           fi
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
-            -f status=completed -f conclusion=cancelled \
-            -f 'output[title]=Review abgebrochen.' \
-            -f 'output[summary]=Der Lauf wurde abgebrochen, etwa durch einen neueren Push.' > /dev/null
+          if [ "$STOPPED" = "true" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
+              -f status=completed -f conclusion=cancelled \
+              -f 'output[title]=Review abgebrochen.' \
+              -f 'output[summary]=Der Lauf wurde abgebrochen, etwa durch einen neueren Push.' > /dev/null
+          else
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_RUN" \
+              -f status=completed -f conclusion=failure \
+              -f 'output[title]=Review ohne Ergebnis, ein Job ist gescheitert.' \
+              -f 'output[summary]=Ein Job des Reviews ist gescheitert, bevor er die Prüfung abschließen konnte; siehe Lauf.' > /dev/null
+          fi
