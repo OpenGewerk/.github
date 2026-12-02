@@ -1471,14 +1471,19 @@ jobs:
 
           # From the payload of the event, not from a variable: a long description
           # would pass the size Linux allows a single one.
+          # What the requirements leave out, by reason; a clean result is then
+          # unclear (the event unread, issues unread, more than 50 issues, a
+          # text cut short).
+          gaps = []
           try:
               with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as handle:
                   pull = json.load(handle).get('pull_request') or {}
-          except (KeyError, OSError, ValueError):
+          except (KeyError, OSError, ValueError, AttributeError):
               pull = {}
-          # What the requirements leave out, by reason; a clean result is then
-          # unclear (unread, more than 50 issues, a text cut short).
-          gaps = []
+              gaps.append('event')
+          if not isinstance(pull, dict):
+              pull = {}
+              gaps.append('event')
           if len(pull.get('body') or '') > 20000:
               gaps.append('cut')
           requirements = [f'# PR #{number}: {pull.get("title") or ""}', '',
@@ -1957,14 +1962,43 @@ jobs:
           rm -rf "$triage"
           mkdir -p "$triage/src"
           git -C pr -c core.quotePath=false diff --name-only --diff-filter=d -z "$BASE_SHA" HEAD > "$triage/files"
-          while IFS= read -r -d '' file; do
-            case "${file##*/}" in
-              .semgrepignore|.gitleaks.toml|.gitleaksignore) continue ;;
-            esac
-            if [ -f "pr/$file" ] && [ ! -L "pr/$file" ]; then
-              (cd pr && cp --parents -- "$file" "$triage/src/")
-            fi
-          done < "$triage/files"
+          python3 -I - "$triage" <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+
+          # From the objects of the head, not from the checkout: the step of the
+          # diff replaced .security-review there with its own facts, and a file
+          # the pull request keeps under that name reaches the scanners as the
+          # pull request has it. Regular files only, no link, and none of the
+          # files that would steer the scanners.
+          triage = sys.argv[1]
+          with open(os.path.join(triage, 'files'), 'rb') as handle:
+              wanted = {name for name in handle.read().split(b'\0') if name}
+          listing = subprocess.run(['git', '-C', 'pr', 'ls-tree', '-r', '-z', '--full-tree', 'HEAD'],
+                                   capture_output=True, check=True).stdout.split(b'\0')
+          batch = subprocess.Popen(['git', '-C', 'pr', 'cat-file', '--batch'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+          for line in (line for line in listing if line):
+              meta, _, entry = line.partition(b'\t')
+              mode, kind, object_id = meta.split()
+              if entry not in wanted or kind != b'blob' or mode not in (b'100644', b'100755'):
+                  continue
+              if entry.rsplit(b'/', 1)[-1] in (b'.semgrepignore', b'.gitleaks.toml', b'.gitleaksignore'):
+                  continue
+              batch.stdin.write(object_id + b'\n')
+              batch.stdin.flush()
+              size = int(batch.stdout.readline().split()[2])
+              data = batch.stdout.read(size)
+              batch.stdout.read(1)
+              target = os.path.join(triage, 'src', os.fsdecode(entry))
+              os.makedirs(os.path.dirname(target), exist_ok=True)
+              with open(target, 'wb') as handle:
+                  handle.write(data)
+          batch.stdin.close()
+          if batch.wait() != 0:
+              raise SystemExit('git cat-file endete mit einem Fehler')
+          PYTHON
           # An empty one of our own: without any, semgrep skips its own list of
           # folders (tests, build, vendor and more), and the copy holds only
           # files the pull request changed.
@@ -3196,6 +3230,8 @@ jobs:
               if 'cut' in requirements_reason:
                   reasons.append('Die Beschreibung des PRs oder eines Issues ist länger, als der Auftrag aufnimmt; '
                                  'am Rest ist er nicht gemessen.')
+              if 'event' in requirements_reason:
+                  reasons.append('Titel und Beschreibung des PRs ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
               if 'unread' in requirements_reason or not reasons:
                   reasons.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
               doubts += reasons
@@ -3616,10 +3652,13 @@ jobs:
                       'output': {'title': title, 'summary': f'{title} [Review]({target}), [Lauf]({run_url})'}}
               check = os.environ.get('CHECK_RUN', '')
               # Without the check of the first job, one of this run's own, marked
-              # as the first job marks it: before each POST the mark is looked
-              # up, so that a POST whose answer got lost, or a check the first
-              # job made without hearing back, is completed instead of doubled.
-              mark = f'{os.environ["GITHUB_RUN_ID"]}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
+              # with the key of the report, as the first job marks it: before
+              # each POST the mark is looked up, so that a POST whose answer got
+              # lost, a check the first job made without hearing back, or one a
+              # failed attempt of this job made for the same report is completed
+              # instead of doubled. A rerun of this job alone has a new attempt
+              # number but the same report, and so the same key.
+              mark = produced
               # Three tries against the same check: one refused call must not
               # leave it running for good, and none of them posts anything again.
               for attempt in range(3):
