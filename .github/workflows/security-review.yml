@@ -357,6 +357,8 @@ jobs:
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return True
+              if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
+                  return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -652,6 +654,8 @@ jobs:
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return True
+              if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
+                  return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -733,7 +737,7 @@ jobs:
               # What git hid comes first: a diff cut for its length loses the
               # ordinary part, which the agent can read in the submodule as well.
               combined = (b''.join(extra) + text).replace(b'\0', chr(0x2400).encode('utf-8'))
-              return combined.decode('utf-8', 'replace'), nul
+              return combined.decode('utf-8', 'backslashreplace'), nul
 
 
 
@@ -929,6 +933,8 @@ jobs:
                       and int.from_bytes(data[2:6], 'little') == len(data)
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return True
+              if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
+                  return True
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -1010,7 +1016,7 @@ jobs:
               # What git hid comes first: a diff cut for its length loses the
               # ordinary part, which the agent can read in the submodule as well.
               combined = (b''.join(extra) + text).replace(b'\0', chr(0x2400).encode('utf-8'))
-              return combined.decode('utf-8', 'replace'), nul
+              return combined.decode('utf-8', 'backslashreplace'), nul
 
 
           lines = [
@@ -2880,11 +2886,11 @@ jobs:
           runs = []
           # Eight minutes for everything this step asks GitHub, lookups and
           # uploads, so that the public report is still handed on in time.
-          deadline = time.time() + 480
+          deadline = time.monotonic() + 480
 
 
           def left():
-              return max(1, deadline - time.time())
+              return max(1, deadline - time.monotonic())
 
 
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
@@ -2960,7 +2966,7 @@ jobs:
               sys.exit(0)
           # GitHub takes at most 20 runs and 10 MB packed per upload.
           for start in range(0, len(runs), 20):
-              if time.time() > deadline:
+              if time.monotonic() > deadline:
                   give_up('Die Zeit für die privaten Befunde ist um, nicht alle sind abgelegt.')
               sarif = {'version': '2.1.0', '$schema': 'https://json.schemastore.org/sarif-2.1.0.json',
                        'runs': runs[start:start + 20]}
@@ -2979,8 +2985,8 @@ jobs:
               # one holds the alerts.
               upload_id = json.loads(done.stdout).get('id')
               status = 'unknown'
-              while time.time() < deadline:
-                  time.sleep(5)
+              while time.monotonic() < deadline:
+                  time.sleep(min(5, max(0, deadline - time.monotonic())))
                   status = gh(f'repos/{repository}/code-scanning/sarifs/{upload_id}', '--jq', '.processing_status',
                               timeout=left()).stdout.strip()
                   if status in ('complete', 'failed'):
@@ -3256,7 +3262,7 @@ jobs:
           body = f'{head}\n{report}'
           if len(body.encode('utf-8')) > 65000:
               body = (body.encode('utf-8')[:64000].decode('utf-8', 'ignore')
-                      + '\n\n(Gekürzt; der volle Bericht liegt am Lauf.)\n\nREVIEW_COMPLETE\n')
+                      + f'\n\n(Gekürzt; der volle Bericht liegt am Lauf.)\n\nREVIEW_RESULT: {result}\nREVIEW_COMPLETE\n')
           # Like the reviewer before it: changes requested where the report
           # found something or is unclear, approved where it found nothing.
           # A pull request from outside is never approved by this review: a
@@ -3282,7 +3288,8 @@ jobs:
           files = {}
           done = api(['--paginate', f'repos/{repository}/pulls/{number}/files?per_page=100',
                       '--jq', '.[] | {filename, patch} | tojson'])
-          if done.returncode != 0:
+          files_unread = done.returncode != 0
+          if files_unread:
               print(f'Die Dateien des PRs ließen sich nicht lesen, Threads nur am Bericht: {failure(done)}')
           for row in done.stdout.split('\n') if done.returncode == 0 else []:
               if not row.strip():
@@ -3400,10 +3407,14 @@ jobs:
                   refused += 1
                   print(f'Ein Kommentar ließ sich nicht anlegen: {failure(done)}')
 
-          missing = f' {refused} Kommentare fehlen, ein neuer Lauf dieses Jobs holt sie nach.' if refused else ''
+          # Comments that did not go out, refused or for want of the file
+          # list, fail this job once the check is done: a rerun of the job
+          # posts them, and only them.
+          absent = refused + (outside if files_unread and head_current else 0)
+          missing = f' {absent} Kommentare fehlen, ein neuer Lauf dieses Jobs holt sie nach.' if absent else ''
           if private_failed:
               finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
-          elif result == 'clean' and not refused:
+          elif result == 'clean' and not absent:
               finish('success', 'Keine Befunde.', review_url)
           elif result == 'findings':
               finish('failure', 'Befunde, siehe Review am PR.' + missing, review_url)
@@ -3411,6 +3422,8 @@ jobs:
               finish('failure', 'Ergebnis nicht eindeutig, Review am PR lesen.' + missing, review_url)
           print(f'Review gepostet: {review_url} ({result}, {event}). Neue Threads: {len(review.get("comments", []))} im Review, '
                 f'{len(single) - refused} einzeln, {refused} abgelehnt, {outside} ohne Stelle im Diff.')
+          if absent:
+              sys.exit(1)
           PYTHON
 
   # A run stopped while the review ran, by a newer push for one, closes its
