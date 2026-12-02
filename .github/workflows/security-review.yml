@@ -2719,8 +2719,16 @@ jobs:
             # guard of its own over .git/config and creates a file in .git for
             # it, and with .git locked it does not start at all
             # (OpenGewerk/opengewerk#1177).
+            # And the folders where Node looks for a module that the bundle of
+            # an action does not carry: node_modules in every folder above the
+            # actions and ~/.node_modules and ~/.node_libraries. The actions
+            # after the agent run outside the sandbox. Made empty here, since
+            # the lock takes only what exists; those above /home the runner
+            # user cannot create, and the agent neither.
+            node_folders=("$(dirname "$RUNNER_TEMP")/node_modules" "$HOME/node_modules" "$HOME/.node_modules" "$HOME/.node_libraries")
+            mkdir -p "${node_folders[@]}"
             for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool" \
-              "${RUNNER_TOOL_CACHE:-}" "$GITHUB_WORKSPACE/pr/.security-review/bin"; do
+              "${RUNNER_TOOL_CACHE:-}" "$GITHUB_WORKSPACE/pr/.security-review/bin" "${node_folders[@]}"; do
               if [ -n "$path" ] && [ -e "$path" ]; then
                 deny_write+=("$path")
               fi
@@ -2900,8 +2908,8 @@ jobs:
                   ANTHROPIC_ORGANIZATION_ID="$FALLBACK_ORGANIZATION_ID"
                   ANTHROPIC_SERVICE_ACCOUNT_ID="$FALLBACK_SERVICE_ACCOUNT_ID"
                   ANTHROPIC_WORKSPACE_ID="$FALLBACK_WORKSPACE_ID"
-                  CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-fallback"
                 )
+                config_dir="$RUNNER_TEMP/claude-fallback"
                 run_review "${account[@]}"
                 code=$?
                 if out_of_credit; then
