@@ -1696,6 +1696,14 @@ jobs:
               errors = semgrep.get('errors') or []
               if errors:
                   lines.append(f'{len(errors)} Fehler beim Lesen, etwa: {short((errors[0] or {}).get("message"), 200)}')
+              # The limit the scan runs with: a larger file was not scanned.
+              source = os.path.join(triage, 'src')
+              large = sorted(os.path.relpath(os.path.join(folder, name), source).replace(os.sep, '/')
+                             for folder, _, names in os.walk(source) for name in names
+                             if os.path.getsize(os.path.join(folder, name)) > 1000000)
+              if large:
+                  lines.append(f'Nicht gescannt, weil größer als 1 MB: {len(large)} Dateien, etwa '
+                               + ', '.join(f'`{one_line(name)}`' for name in large[:20]))
           lines.append('')
           gitleaks = load('gitleaks.json')
           # Without a leak gitleaks writes no report at all; a run that ended
@@ -2982,7 +2990,10 @@ jobs:
                   give_up('Die Zeit für die privaten Befunde ist um, nicht alle sind abgelegt.')
               sarif = {'version': '2.1.0', '$schema': 'https://json.schemastore.org/sarif-2.1.0.json',
                        'runs': runs[start:start + 20]}
-              packed = gzip.compress(json.dumps(sarif, ensure_ascii=False).encode('utf-8'))
+              try:
+                  packed = gzip.compress(json.dumps(sarif, ensure_ascii=False).encode('utf-8'))
+              except (UnicodeEncodeError, ValueError) as error:
+                  give_up(f'Die privaten Befunde ließen sich nicht verpacken: {error}')
               if len(packed) > 10_000_000:
                   give_up('Die privaten Befunde sind gepackt größer als 10 MB, GitHub nimmt sie so nicht an.')
               # Through standard input, not an argument: a long finding would
@@ -3372,6 +3383,7 @@ jobs:
           # after it and are missing, and completes the check the same way. Only
           # a review of this workflow counts, never one with its marker by
           # somebody else.
+          unknown = 0
           posted = api(['--paginate', f'repos/{repository}/pulls/{number}/reviews', '--jq',
                         f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith('
                         f'"<!-- pr-auto-review repo={repository} pr={number} sha={sha} run={produced} -->"))) | .html_url'])
@@ -3389,8 +3401,9 @@ jobs:
                   found = re.search(r'pr-security-review-thread key=[0-9]+-[0-9]+-([0-9]+) ', item['body'])
                   return found.group(1) if found else None
 
-              # Unreadable, nothing more goes out: a missing comment stands in
-              # the report, a doubled one would be a second thread.
+              # Unreadable, nothing more goes out: a doubled one would be a
+              # second thread. The job fails, so that a rerun tries again.
+              unknown = len(inline + single) if present is None else 0
               single = [] if present is None else [item for item in inline + single if index_of(item) not in present]
           else:
               done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/reviews'], review)
@@ -3422,7 +3435,7 @@ jobs:
           # Comments that did not go out, refused or for want of the file
           # list, fail this job once the check is done: a rerun of the job
           # posts them, and only them.
-          absent = refused + (outside if files_unread and head_current else 0)
+          absent = refused + unknown + (outside if files_unread and head_current else 0)
           missing = f' {absent} Kommentare fehlen, ein neuer Lauf dieses Jobs holt sie nach.' if absent else ''
           if private_failed:
               finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
