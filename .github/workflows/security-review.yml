@@ -2753,6 +2753,9 @@ jobs:
           # and status without the work trees of submodules. The second is the
           # pinned version's own (CLAUDE_CODE_VERSION) and clears any
           # GIT_CONFIG_* of this environment: check it when raising the pin.
+          # Check then too that it reads neither bunfig.toml nor .env from the
+          # folder it starts in, the checkout of the pull request: a preload
+          # that leaves a mark, an .env that names another API address.
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
@@ -3382,7 +3385,21 @@ jobs:
               return max(1, deadline - time.monotonic())
 
 
-          fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'}
+          # Fixed at the base only where the copy of the base holds the file as
+          # a regular file: one it lacks (in a submodule, which the copy leaves
+          # out, or deleted) was never looked at, and the word of the model
+          # alone would close it. Such an alert is closed by hand.
+          base_copy = os.path.realpath(os.path.join(temp, 'alerts-base'))
+          files = {alert['number']: alert.get('file') or '' for alert in known if isinstance(alert, dict)}
+
+
+          def in_base(path):
+              target = os.path.realpath(os.path.join(base_copy, path))
+              return bool(path) and target.startswith(base_copy + os.sep) and os.path.isfile(target)
+
+
+          fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'
+                   and in_base(files.get(entry['number'], ''))}
           # Only a category of one finding, as this workflow makes them, is
           # emptied: the alert it holds is the one this run checked. One from
           # before this change, one per pull request, may hold others, also
@@ -3612,7 +3629,12 @@ jobs:
                       found = api([f'repos/{repository}/commits/{sha}/check-runs?check_name={os.environ["CHECK_NAME"]}'
                                    '&filter=all&per_page=100', '--jq',
                                    f'[.check_runs[] | select(.external_id == "{mark}") | .id][0] // empty'])
-                      check = found.stdout.strip() if found.returncode == 0 else ''
+                      # A lookup that failed says nothing: no POST on it, the
+                      # next try looks again.
+                      if found.returncode != 0:
+                          done = found
+                          continue
+                      check = found.stdout.strip()
                   if check.isdigit():
                       done = api(['--method', 'PATCH', f'repos/{repository}/check-runs/{check}'], data)
                   else:
@@ -3899,8 +3921,9 @@ jobs:
           unknown = 0
           posted = api(['--paginate', f'repos/{repository}/pulls/{number}/reviews', '--jq',
                         f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith('
-                        f'"<!-- pr-auto-review repo={repository} pr={number} sha={sha} run={produced} -->"))) | .html_url'])
-          earlier = posted.stdout.split()[0] if posted.returncode == 0 and posted.stdout.strip() else ''
+                        f'"<!-- pr-auto-review repo={repository} pr={number} sha={sha} run={produced} -->"))) | .state + " " + .html_url'])
+          found = posted.stdout.split() if posted.returncode == 0 else []
+          earlier_state, earlier = (found[0], found[1]) if len(found) >= 2 else ('', '')
           # A rerun of this job only, which cannot tell whether its review
           # went out: nothing goes out, the job fails, and another rerun tries.
           if posted.returncode != 0 and produced != f'{os.environ["GITHUB_RUN_ID"]}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}':
@@ -3972,6 +3995,12 @@ jobs:
               missing += f' {outside} Befunde liegen in Dateien, die GitHub nicht auflistet; sie stehen nur im Bericht.'
           if private_failed:
               finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
+          elif result == 'clean' and earlier_state == 'CHANGES_REQUESTED':
+              # A rerun that now finds the report clean, a thread closed at last,
+              # say, while the review it posted before still asks for changes:
+              # the check follows that review, which stays at the PR.
+              finish('failure', 'Keine Befunde mehr, aber das Review dieses Berichts am PR bittet um Änderungen; '
+                     'ein neuer Push prüft neu.' + missing, review_url)
           elif result == 'clean' and not absent and still_current:
               finish('success', 'Keine Befunde.', review_url)
           elif result == 'clean' and not absent:
