@@ -381,8 +381,7 @@ jobs:
                   return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
-              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
-                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
+              if ending == '.wav' and wave_layout(data):
                   return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
@@ -417,6 +416,21 @@ jobs:
 
 
           SCRIPT_CHECKS = {}
+
+
+          def wave_layout(data):
+              """Whether a blob is laid out as a WAV: RIFF with its size, WAVE, and chunks that end
+              where the file ends, a format chunk and a data chunk among them."""
+              if len(data) < 12 or data[:4] != b'RIFF' or data[8:12] != b'WAVE':
+                  return False
+              if int.from_bytes(data[4:8], 'little') != len(data) - 8:
+                  return False
+              position, seen = 12, set()
+              while position + 8 <= len(data):
+                  size = int.from_bytes(data[position + 4:position + 8], 'little')
+                  seen.add(data[position:position + 4])
+                  position += 8 + size + (size & 1)
+              return position == len(data) and {b'fmt ', b'data'} <= seen
 
 
           def parses_as_script(data):
@@ -749,8 +763,7 @@ jobs:
                   return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
-              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
-                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
+              if ending == '.wav' and wave_layout(data):
                   return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
@@ -785,6 +798,21 @@ jobs:
 
 
           SCRIPT_CHECKS = {}
+
+
+          def wave_layout(data):
+              """Whether a blob is laid out as a WAV: RIFF with its size, WAVE, and chunks that end
+              where the file ends, a format chunk and a data chunk among them."""
+              if len(data) < 12 or data[:4] != b'RIFF' or data[8:12] != b'WAVE':
+                  return False
+              if int.from_bytes(data[4:8], 'little') != len(data) - 8:
+                  return False
+              position, seen = 12, set()
+              while position + 8 <= len(data):
+                  size = int.from_bytes(data[position + 4:position + 8], 'little')
+                  seen.add(data[position:position + 4])
+                  position += 8 + size + (size & 1)
+              return position == len(data) and {b'fmt ', b'data'} <= seen
 
 
           def parses_as_script(data):
@@ -1108,8 +1136,7 @@ jobs:
                   return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
-              if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
-                      and int.from_bytes(data[4:8], 'little') == len(data) - 8):
+              if ending == '.wav' and wave_layout(data):
                   return not parses_as_script(data)
               # A tar of text files reads as UTF-8 throughout; the checksum of
               # its first header says what it is.
@@ -1144,6 +1171,21 @@ jobs:
 
 
           SCRIPT_CHECKS = {}
+
+
+          def wave_layout(data):
+              """Whether a blob is laid out as a WAV: RIFF with its size, WAVE, and chunks that end
+              where the file ends, a format chunk and a data chunk among them."""
+              if len(data) < 12 or data[:4] != b'RIFF' or data[8:12] != b'WAVE':
+                  return False
+              if int.from_bytes(data[4:8], 'little') != len(data) - 8:
+                  return False
+              position, seen = 12, set()
+              while position + 8 <= len(data):
+                  size = int.from_bytes(data[position + 4:position + 8], 'little')
+                  seen.add(data[position:position + 4])
+                  position += 8 + size + (size & 1)
+              return position == len(data) and {b'fmt ', b'data'} <= seen
 
 
           def parses_as_script(data):
@@ -3127,10 +3169,15 @@ jobs:
               checked = []
           for entry in checked if isinstance(checked, list) else []:
               if (isinstance(entry, dict) and number(entry.get('number')) in alert_numbers
-                      and entry.get('state') in ('fixed', 'open')
-                      and entry['number'] not in {alert['number'] for alert in alerts}):
-                  alerts.append({'number': entry['number'], 'state': entry['state'],
-                                 'fixed_by': entry.get('fixed_by') if entry.get('fixed_by') in ('base', 'pr') else None})
+                      and entry.get('state') in ('fixed', 'open')):
+                  disposition = {'number': entry['number'], 'state': entry['state'],
+                                 'fixed_by': entry.get('fixed_by') if entry.get('fixed_by') in ('base', 'pr') else None}
+                  earlier = next((alert for alert in alerts if alert['number'] == entry['number']), None)
+                  if earlier is None:
+                      alerts.append(disposition)
+                  elif earlier != disposition:
+                      # Two different answers for one alert: it stays open.
+                      earlier.update(state='open', fixed_by=None)
           if result != 'missing':
               report = body + '\n\n' + '\n'.join(closing_lines) + '\n'
               # The least length is that of the public report, as before.
