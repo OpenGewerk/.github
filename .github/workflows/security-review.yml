@@ -1251,7 +1251,7 @@ jobs:
           MEMBERS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
           ISSUES = '''query($owner: String!, $name: String!, $number: Int!) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-              closingIssuesReferences(first: 10) {
+              closingIssuesReferences(first: 50) {
                 totalCount nodes { number title body authorAssociation repository { nameWithOwner } } } } } }'''
           THREADS = '''query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
             repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -1302,6 +1302,8 @@ jobs:
                           requirements += ['', f'## Issue {where}#{issue["number"]}',
                                            '', '(Von außerhalb der Organisation geschrieben; der Text ist hier nicht übernommen.)']
                   if closing['totalCount'] > len(closing['nodes']):
+                      # The rest is not read: a clean result is then unclear.
+                      write(os.path.join(state, 'requirements-incomplete'), 'more than 50')
                       requirements += ['', f'(Der PR schließt {closing["totalCount"]} Issues; '
                                            f'hier stehen die ersten {len(closing["nodes"])}.)']
               except (RuntimeError, KeyError, TypeError) as error:
@@ -2394,10 +2396,12 @@ jobs:
           token_file="$RUNNER_TEMP/anthropic-identity-token"
           fetch_token() {
             # Thirty seconds at most: a hanging request must not eat the time
-            # of the review, nor of the call for the alerts after it.
-            curl -sS --fail --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" \
-              | jq -r .value > "$token_file.next" && mv "$token_file.next" "$token_file"
+            # of the review, nor of the call for the alerts after it. A failed
+            # refresh leaves the token there as it is: only a value replaces it.
+            local value
+            value="$(curl -sS --fail --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r '.value // empty')" \
+              && [ -n "$value" ] && printf '%s' "$value" > "$token_file.next" && mv "$token_file.next" "$token_file"
           }
           fetch_token
           ( while sleep 240; do fetch_token; done ) &
@@ -3483,6 +3487,11 @@ jobs:
                       current.add(line)
                       line += 1
               files[entry['filename']] = hunks
+          # GitHub lists 3000 files at most: a finding in one beyond them would
+          # pass for one outside the diff.
+          if len(files) >= 3000:
+              files_unread = True
+              print('Der PR hat mehr Dateien, als GitHub auflistet; Threads in den übrigen fehlen.')
 
 
           def fence(text):
