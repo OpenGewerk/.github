@@ -2621,18 +2621,16 @@ jobs:
           # the second account above all. Its scripts have names of their own.
           search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
           # Claude Code runs git itself, outside the sandbox, in a checkout the
-          # agent writes in. The sandbox locks .git for the agent (above); on
-          # top, the environment turns off fsmonitor and hooks for every git
-          # Claude Code starts and has it leave submodules alone, so that the
-          # configuration a .git file of a submodule may point to is not read.
+          # agent writes in. Two layers keep a configuration the agent leaves
+          # from starting anything there: the sandbox locks .git for the agent
+          # (above), and Claude Code runs its git with hooks and fsmonitor off
+          # and status without the work trees of submodules. The second is the
+          # pinned version's own (CLAUDE_CODE_VERSION) and clears any
+          # GIT_CONFIG_* of this environment: check it when raising the pin.
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
               CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="$scrub" \
-              GIT_CONFIG_COUNT=3 \
-              GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
-              GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
-              GIT_CONFIG_KEY_2=diff.ignoreSubmodules GIT_CONFIG_VALUE_2=all \
               COREPACK_HOME="$cache/corepack" \
               NODE_USE_ENV_PROXY=1 \
               PATH="$search_path" \
@@ -2750,7 +2748,7 @@ jobs:
           fi
           set -e
           kill "$refresher" 2> /dev/null || true
-          rm -f "$token_file" "$token_file.next"
+          rm -f "$token_file" "$token_file".*
           echo "Claude Code endete mit Exit $code."
           tail -n 1 "$RUNNER_TEMP/claude.jsonl" | jq -r '"Kosten: \(.total_cost_usd // "?") USD, Züge: \(.num_turns // "?")"' 2> /dev/null || true
           # Without a report the reason goes into the log: the kind of the
@@ -3094,6 +3092,15 @@ jobs:
           # already posted.
           with open(os.path.join(temp, 'result', 'attempt.txt'), 'w', encoding='utf-8', errors='replace') as handle:
               handle.write(os.environ.get('GITHUB_RUN_ATTEMPT', '1') + '\n')
+          # Fifty private findings at most, as for threads: what follows goes
+          # into one more, so that a report steered into many makes no flood
+          # of alerts and loses nothing.
+          if len(private) > 50:
+              rest = private[50:]
+              private = private[:50] + [{'file': '', 'line': 1, 'title': f'{len(rest)} weitere private Befunde, zusammengefasst',
+                                         'severity': 'medium',
+                                         'description': '\n\n'.join(f'{entry.get("title")}: {entry.get("description")}'
+                                                                  for entry in rest)[:60000]}]
           with open(os.path.join(temp, 'private', 'findings.json'), 'w', encoding='utf-8', errors='replace') as handle:
               json.dump(private, handle)
           with open(os.path.join(temp, 'private', 'alerts.json'), 'w', encoding='utf-8', errors='replace') as handle:
