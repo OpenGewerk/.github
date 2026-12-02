@@ -81,7 +81,10 @@ name: Security-Review
 #
 # A caller grants checks: write, contents: read, id-token: write, issues:
 # read, pull-requests: write and security-events: write; without any of them
-# GitHub does not start the workflow.
+# GitHub does not start the workflow. It triggers on pull_request and on
+# pull_request_target, both with the types opened, synchronize, reopened and
+# ready_for_review: a draft is skipped, and without the last type one marked
+# ready would get no review until its next push.
 #
 # Claude Code signs in through workload identity federation: the job's GitHub
 # OIDC token is exchanged for a short-lived Anthropic token, and no key is
@@ -1416,11 +1419,13 @@ jobs:
                               '-F', 'per_page=100')
                   for alert in (alert for page in pages for alert in page):
                       instance = alert.get('most_recent_instance') or {}
-                      # Only an alert of a category of one finding from a checked
-                      # run: one of a run from outside, a stand-in or one from
-                      # before this change may quote a pull request word for
-                      # word and would steer the call; none of them closes by
-                      # itself anyway.
+                      # Only an alert of a category of one finding from a run of
+                      # an author who may write: one of any other run, a stand-in
+                      # or one from before this change may quote a pull request
+                      # word for word, and none of them closes by itself anyway.
+                      # What such a run took from issues or replies of others
+                      # stays possible; against that the call judges by the
+                      # code alone, as its prompt says.
                       category = (instance.get('category') or '').rstrip('/')
                       if category.count('/') != 2 or category.endswith('-extern'):
                           continue
@@ -2457,7 +2462,10 @@ jobs:
             # Only what exists: bwrap mounts every entry and stops at a path it
             # cannot find. Not the home directory, which holds the workspace.
             deny_write=()
-            for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool"; do
+            # The folder of the helper scripts too: Claude Code starts programs
+            # by name outside the sandbox, and the agent must leave none there.
+            for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool" \
+              "$GITHUB_WORKSPACE/pr/.security-review/bin"; do
               if [ -e "$path" ]; then
                 deny_write+=("$path")
               fi
@@ -2745,6 +2753,11 @@ jobs:
           thread_keys = {key for key in load('threads.json', []) if isinstance(key, str)}
           threads_incomplete = os.path.exists(os.path.join(temp, 'review-state', 'threads-incomplete'))
           requirements_incomplete = os.path.exists(os.path.join(temp, 'review-state', 'requirements-incomplete'))
+          try:
+              with open(os.path.join(temp, 'review-state', 'requirements-incomplete'), encoding='utf-8') as handle:
+                  requirements_reason = handle.read()
+          except OSError:
+              requirements_reason = ''
           alert_numbers = {alert['number'] for alert in load('alerts.json', [])
                            if isinstance(alert, dict) and number(alert.get('number'))}
           # Why a clean result is not published as one.
@@ -2952,7 +2965,9 @@ jobs:
               doubts.append('Der Bericht sagt nicht zu jedem offenen Thread früherer Läufe, ob er behoben ist.')
           if threads_incomplete:
               doubts.append('Die offenen Threads früherer Läufe ließen sich nicht vollständig lesen.')
-          if requirements_incomplete:
+          if requirements_incomplete and 'more than 50' in requirements_reason:
+              doubts.append('Der PR schließt mehr als 50 Issues; an den übrigen ist er nicht gemessen.')
+          elif requirements_incomplete:
               doubts.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
           # With findings or unclear, too, the report says that its threads
           # are missing.
