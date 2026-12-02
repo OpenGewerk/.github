@@ -1304,6 +1304,7 @@ jobs:
                                            f'hier stehen die ersten {len(closing["nodes"])}.)']
               except (RuntimeError, KeyError, TypeError) as error:
                   requirements += ['', f'(Die Issues, die der PR schließt, ließen sich nicht lesen: {error})']
+                  write(os.path.join(state, 'requirements-incomplete'), str(error))
                   print('Issues des PRs nicht lesbar.')
               cursor = []
               try:
@@ -2588,11 +2589,12 @@ jobs:
           # Grep and Glob alone, with no shell and so no sandbox, and only
           # inside that copy.
           # It must not cost the public review its time: it runs only while the
-          # job is younger than 45 minutes and for ten at most, so that the job,
-          # which allows 75, keeps 20 for parsing, the private upload and
-          # handing the report on.
+          # job is younger than 44 minutes and for ten at most, its token and
+          # the end of a stopped run included, so that the job, which allows
+          # 75, keeps 20 for parsing, the private upload and handing the
+          # report on.
           elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-base" ] \
-            && [ "$(( $(date +%s) - ${REVIEW_JOB_START:-0} ))" -lt 2700 ]; then
+            && [ "$(( $(date +%s) - ${REVIEW_JOB_START:-0} ))" -lt 2640 ]; then
             fetch_token
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
@@ -2685,6 +2687,7 @@ jobs:
           # cannot write: only these threads and alerts can be reported on.
           thread_keys = {key for key in load('threads.json', []) if isinstance(key, str)}
           threads_incomplete = os.path.exists(os.path.join(temp, 'review-state', 'threads-incomplete'))
+          requirements_incomplete = os.path.exists(os.path.join(temp, 'review-state', 'requirements-incomplete'))
           alert_numbers = {alert['number'] for alert in load('alerts.json', [])
                            if isinstance(alert, dict) and number(alert.get('number'))}
           # Why a clean result is not published as one.
@@ -2880,6 +2883,8 @@ jobs:
               doubts.append('Der Bericht sagt nicht zu jedem offenen Thread früherer Läufe, ob er behoben ist.')
           if threads_incomplete:
               doubts.append('Die offenen Threads früherer Läufe ließen sich nicht vollständig lesen.')
+          if requirements_incomplete:
+              doubts.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
           if result == 'clean' and doubts:
               result = 'unclear'
               # Published as what counts, with the reason, so that the report
@@ -2906,20 +2911,20 @@ jobs:
               if len(report) < 500:
                   result = 'missing'
               else:
-                  with open(os.path.join(temp, 'result', 'report.md'), 'w', encoding='utf-8') as handle:
+                  with open(os.path.join(temp, 'result', 'report.md'), 'w', encoding='utf-8', errors='replace') as handle:
                       handle.write(report)
-                  with open(os.path.join(temp, 'result', 'threads.json'), 'w', encoding='utf-8') as handle:
+                  with open(os.path.join(temp, 'result', 'threads.json'), 'w', encoding='utf-8', errors='replace') as handle:
                       json.dump(threads, handle, ensure_ascii=False)
-          with open(os.path.join(temp, 'result', 'result.txt'), 'w', encoding='utf-8') as handle:
+          with open(os.path.join(temp, 'result', 'result.txt'), 'w', encoding='utf-8', errors='replace') as handle:
               handle.write(result + '\n')
           # Which attempt of the run wrote this report: a rerun of the whole run
           # posts its own, a rerun of the job that publishes finds the one it
           # already posted.
-          with open(os.path.join(temp, 'result', 'attempt.txt'), 'w', encoding='utf-8') as handle:
+          with open(os.path.join(temp, 'result', 'attempt.txt'), 'w', encoding='utf-8', errors='replace') as handle:
               handle.write(os.environ.get('GITHUB_RUN_ATTEMPT', '1') + '\n')
-          with open(os.path.join(temp, 'private', 'findings.json'), 'w', encoding='utf-8') as handle:
+          with open(os.path.join(temp, 'private', 'findings.json'), 'w', encoding='utf-8', errors='replace') as handle:
               json.dump(private, handle)
-          with open(os.path.join(temp, 'private', 'alerts.json'), 'w', encoding='utf-8') as handle:
+          with open(os.path.join(temp, 'private', 'alerts.json'), 'w', encoding='utf-8', errors='replace') as handle:
               json.dump(alerts, handle)
           print(f'Ergebnis: {result}, neue Threads: {len(threads["new"])}, verworfene: {dropped_threads}, '
                 f'frühere gemeldet: {len(threads["known"])} von {len(thread_keys)}, private Befunde: {len(private)}, '
