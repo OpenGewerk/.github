@@ -374,6 +374,15 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # A tar of text files reads as UTF-8 throughout; the checksum of
+              # its first header says what it is.
+              if ending == '.tar' and len(data) >= 512 and data[257:262] == b'ustar':
+                  try:
+                      stated = int(data[148:156].replace(b'\x00', b' ').strip() or b'-1', 8)
+                  except ValueError:
+                      stated = -1
+                  if stated == sum(data[:148]) + 8 * 32 + sum(data[156:512]):
+                      return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -718,6 +727,15 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # A tar of text files reads as UTF-8 throughout; the checksum of
+              # its first header says what it is.
+              if ending == '.tar' and len(data) >= 512 and data[257:262] == b'ustar':
+                  try:
+                      stated = int(data[148:156].replace(b'\x00', b' ').strip() or b'-1', 8)
+                  except ValueError:
+                      stated = -1
+                  if stated == sum(data[:148]) + 8 * 32 + sum(data[156:512]):
+                      return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -895,7 +913,12 @@ jobs:
               # The whole file as well: a diff alone does not show where the
               # lines it touches take their values from.
               whole = f'pinned-review-workflow-{sha[:12]}.yml'
-              content = git('show', f'{sha}:{workflow}').stdout
+              shown = git('show', f'{sha}:{workflow}')
+              if shown.returncode != 0:
+                  lines.append(f'- `{workflow}` lässt sich in diesem Commit nicht lesen.')
+                  print(f'Neuer Pin {sha[:7]}: Workflow nicht lesbar.')
+                  continue
+              content = shown.stdout
               with open(os.path.join(review, whole), 'w', encoding='utf-8') as handle:
                   handle.write(content.replace(chr(0), chr(0x2400)))
               lines.append(f'- `{workflow}` in diesem Commit, vollständig: `.security-review/{whole}`')
@@ -1051,6 +1074,15 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # A tar of text files reads as UTF-8 throughout; the checksum of
+              # its first header says what it is.
+              if ending == '.tar' and len(data) >= 512 and data[257:262] == b'ustar':
+                  try:
+                      stated = int(data[148:156].replace(b'\x00', b' ').strip() or b'-1', 8)
+                  except ValueError:
+                      stated = -1
+                  if stated == sum(data[:148]) + 8 * 32 + sum(data[156:512]):
+                      return not parses_as_script(data)
               # What reads as UTF-8 once its NUL bytes are left out is text, also
               # where a weak signature would let it pass (a .gpg that starts with
               # an umlaut, a .bmp that starts with "BM"), and so is what is nine
@@ -3020,6 +3052,11 @@ jobs:
           # are missing.
           if (threads_unreadable or re.search(threads_marker, body)) and result != 'clean' and closing_lines:
               closing_lines = ['Der Block für Threads war nicht lesbar; seine Threads stehen nicht am PR.', ''] + closing_lines
+          # Threads past fifty or without a place: what they say stands in the
+          # report alone, and the report says so, whatever the result.
+          if dropped_threads and result != 'clean' and closing_lines:
+              closing_lines = [f'{dropped_threads} Befunde haben keinen Thread am PR (ohne Stelle oder über '
+                               'die Grenze von 50); sie stehen nur in diesem Bericht.', ''] + closing_lines
           if result == 'clean' and doubts:
               result = 'unclear'
               # Published as what counts, with the reason, so that the report
