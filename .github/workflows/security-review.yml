@@ -196,10 +196,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          external="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
-            -f name="$CHECK_NAME" -f head_sha="$SHA" -f status=in_progress \
+            -f name="$CHECK_NAME" -f head_sha="$SHA" -f status=in_progress -f external_id="$external" \
             -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f 'output[title]=Security-Review läuft.' -f 'output[summary]=Das Review läuft.' --jq .id)" || id=''
+          # A creation whose answer got lost may have made the check all the
+          # same: found by the id of this run, so that the job that publishes
+          # completes it instead of making a second one beside it.
+          if [ -z "$id" ]; then
+            sleep 5
+            id="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=$CHECK_NAME&filter=all&per_page=100" \
+              --jq "[.check_runs[] | select(.external_id == \"$external\") | .id][0] // empty")" || id=''
+          fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   review:
@@ -484,9 +493,17 @@ jobs:
 
 
           def head_blob(path, commit='HEAD'):
-              """The blob of a path at the head (or another commit); None for a path gone from it."""
+              """The blob of a path at the head (or another commit); None where the commit has no file
+              there (or a submodule). One it has and git cannot read stops the step: it must not pass
+              for a deleted file, as in readable() below."""
               shown = subprocess.run(['git', 'cat-file', 'blob', commit + ':' + os.fsdecode(path)], capture_output=True)
-              return shown.stdout if shown.returncode == 0 else None
+              if shown.returncode == 0:
+                  return shown.stdout
+              entry = subprocess.run(['git', 'ls-tree', '-z', commit, '--', b':(literal)' + os.fsencode(path)],
+                                     capture_output=True, check=True).stdout
+              if entry and entry.split(b' ', 2)[1:2] == [b'blob']:
+                  raise RuntimeError(f'git kann {os.fsdecode(path)!r} in {commit} nicht lesen')
+              return None
 
 
           temp = os.environ['RUNNER_TEMP']
@@ -1619,6 +1636,10 @@ jobs:
                   meta, _, entry = line.partition(b'\t')
                   mode, kind, object_id = meta.split()
                   if kind != b'blob' or mode not in (b'100644', b'100755'):
+                      continue
+                  # The folder of the facts belongs to the workflow, as in the
+                  # checkout of the head, where the step of the diff replaces it.
+                  if entry.split(b'/', 1)[0] == b'.security-review':
                       continue
                   batch.stdin.write(object_id + b'\n')
                   batch.stdin.flush()
@@ -3888,6 +3909,15 @@ jobs:
               single = [] if present is None else [item for item in inline + single if index_of(item) not in present]
           else:
               done = api(['--method', 'POST', f'repos/{repository}/pulls/{number}/reviews'], review)
+              # Only a refusal GitHub names as one (422) has stored nothing for
+              # certain. After any other failure the review may stand at the PR
+              # all the same, and a second would double it with its comments:
+              # the job fails, and a rerun finds what went out by its marker.
+              if done.returncode != 0 and '(HTTP 422)' not in failure(done):
+                  finish('failure', 'Ob das Review am PR liegt, ist unklar; ein neuer Lauf dieses Jobs holt nach, was fehlt.',
+                         run_url)
+                  print(f'Das Review ließ sich nicht sicher ablegen: {failure(done)}')
+                  sys.exit(1)
               if done.returncode != 0 and inline:
                   # One comment GitHub refuses stops the whole review; then the
                   # review alone, and the comments one by one after it.
