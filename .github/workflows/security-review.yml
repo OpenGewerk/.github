@@ -447,9 +447,12 @@ jobs:
                   index += 2
               if added == b'-' and deleted == b'-' and path:
                   blob = head_blob(path)
-                  # A deleted file by what it was, so that removed text shows.
-                  judged = blob if blob is not None else head_blob(before.get(path, path), os.environ['BASE'])
-                  if not binary_format(os.fsdecode(path), judged):
+                  old_path = before.get(path, path)
+                  old_blob = head_blob(old_path, os.environ['BASE'])
+                  # Either side that is text shows, so that text the pull
+                  # request removes or replaces with an image shows as well.
+                  if ((blob is not None and not binary_format(os.fsdecode(path), blob))
+                          or (old_blob is not None and not binary_format(os.fsdecode(old_path), old_blob))):
                       found.append(path)
                   elif blob is not None:
                       formats.append(path)
@@ -778,8 +781,11 @@ jobs:
                       index += 2
                   if added == deleted == b'-' and names:
                       data = blob(names[-1])
-                      # A deleted file by what it was, so that removed text shows.
-                      if not binary_format(os.fsdecode(names[-1]), data if data is not None else blob(names[0], old)):
+                      before = blob(names[0], old)
+                      # Either side that is text shows, so that text the pull
+                      # request removes or replaces with an image shows as well.
+                      if ((data is not None and not binary_format(os.fsdecode(names[-1]), data))
+                              or (before is not None and not binary_format(os.fsdecode(names[0]), before))):
                           extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
                       elif data is not None:
                           sections, cut = text_sections(data)
@@ -1082,8 +1088,11 @@ jobs:
                       index += 2
                   if added == deleted == b'-' and names:
                       data = blob(names[-1])
-                      # A deleted file by what it was, so that removed text shows.
-                      if not binary_format(os.fsdecode(names[-1]), data if data is not None else blob(names[0], old)):
+                      before = blob(names[0], old)
+                      # Either side that is text shows, so that text the pull
+                      # request removes or replaces with an image shows as well.
+                      if ((data is not None and not binary_format(os.fsdecode(names[-1]), data))
+                              or (before is not None and not binary_format(os.fsdecode(names[0]), before))):
                           extra.append(raw('diff', '--text', old, new, '--', *(spec(part) for part in names)))
                       elif data is not None:
                           sections, cut = text_sections(data)
