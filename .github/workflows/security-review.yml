@@ -82,9 +82,13 @@ name: Security-Review
 # checks. The part on correctness measures against what a reasonable person
 # expects as well and lists what the agent set aside.
 #
-# A caller grants checks: write, contents: read, id-token: write, issues:
+# A caller grants checks: write, contents: write, id-token: write, issues:
 # read, pull-requests: write and security-events: write; without any of them
-# GitHub does not start the workflow. It triggers on pull_request and on
+# GitHub does not start the workflow. contents: write goes to the job that
+# publishes alone, which closes the threads of earlier runs: GitHub lets only
+# who may write to the repository resolve a conversation. That job runs
+# nothing of the pull request or of the agent; the review reads with
+# contents: read. It triggers on pull_request and on
 # pull_request_target, both with the types opened, synchronize, reopened and
 # ready_for_review: a draft is skipped, and without the last type one marked
 # ready would get no review until its next push.
@@ -3644,8 +3648,12 @@ jobs:
     needs: [mode, review]
     if: ${{ !cancelled() && needs.mode.outputs.handles == 'true' }}
     runs-on: ubuntu-latest
+    # contents: write to resolve the threads of earlier runs, which GitHub
+    # allows only who may write to the repository; the job checks nothing
+    # out and calls fixed endpoints with JSON alone.
     permissions:
       checks: write
+      contents: write
       pull-requests: write
     steps:
       - name: Ergebnis holen
