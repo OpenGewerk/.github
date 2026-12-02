@@ -392,19 +392,25 @@ jobs:
 
 
           def parses_as_script(data):
-              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
-              folder of its own, named .cjs so that no package.json decides how it is read."""
+              """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
+              require() runs a file of an unknown ending as a module where it has module syntax
+              (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
+              and .mjs so that no package.json decides how they are read."""
               with tempfile.TemporaryDirectory() as folder:
-                  path = os.path.join(folder, 'blob.cjs')
-                  with open(path, 'wb') as handle:
-                      handle.write(data)
-                  # Without Node the check would pass every polyglot: the step
-                  # stops. A parse that takes a minute shows the file as text.
-                  try:
-                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except subprocess.TimeoutExpired:
-                      return True
-                  return done.returncode == 0
+                  for name in ('blob.cjs', 'blob.mjs'):
+                      path = os.path.join(folder, name)
+                      with open(path, 'wb') as handle:
+                          handle.write(data)
+                      # Without Node the check would pass every polyglot: the step
+                      # stops. A parse that takes a minute shows the file as text.
+                      try:
+                          done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder,
+                                                timeout=60)
+                      except subprocess.TimeoutExpired:
+                          return True
+                      if done.returncode == 0:
+                          return True
+              return False
 
 
           def text_sections(data, limit=262144):
@@ -718,19 +724,25 @@ jobs:
 
 
           def parses_as_script(data):
-              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
-              folder of its own, named .cjs so that no package.json decides how it is read."""
+              """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
+              require() runs a file of an unknown ending as a module where it has module syntax
+              (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
+              and .mjs so that no package.json decides how they are read."""
               with tempfile.TemporaryDirectory() as folder:
-                  path = os.path.join(folder, 'blob.cjs')
-                  with open(path, 'wb') as handle:
-                      handle.write(data)
-                  # Without Node the check would pass every polyglot: the step
-                  # stops. A parse that takes a minute shows the file as text.
-                  try:
-                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except subprocess.TimeoutExpired:
-                      return True
-                  return done.returncode == 0
+                  for name in ('blob.cjs', 'blob.mjs'):
+                      path = os.path.join(folder, name)
+                      with open(path, 'wb') as handle:
+                          handle.write(data)
+                      # Without Node the check would pass every polyglot: the step
+                      # stops. A parse that takes a minute shows the file as text.
+                      try:
+                          done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder,
+                                                timeout=60)
+                      except subprocess.TimeoutExpired:
+                          return True
+                      if done.returncode == 0:
+                          return True
+              return False
 
 
           def text_sections(data, limit=262144):
@@ -1025,19 +1037,25 @@ jobs:
 
 
           def parses_as_script(data):
-              """Whether node --check takes the blob for a CommonJS script. It only parses: a copy in a
-              folder of its own, named .cjs so that no package.json decides how it is read."""
+              """Whether node --check takes the blob for a script, as CommonJS or as an ES module:
+              require() runs a file of an unknown ending as a module where it has module syntax
+              (Node 22.12 and later). It only parses: copies in a folder of their own, named .cjs
+              and .mjs so that no package.json decides how they are read."""
               with tempfile.TemporaryDirectory() as folder:
-                  path = os.path.join(folder, 'blob.cjs')
-                  with open(path, 'wb') as handle:
-                      handle.write(data)
-                  # Without Node the check would pass every polyglot: the step
-                  # stops. A parse that takes a minute shows the file as text.
-                  try:
-                      done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder, timeout=60)
-                  except subprocess.TimeoutExpired:
-                      return True
-                  return done.returncode == 0
+                  for name in ('blob.cjs', 'blob.mjs'):
+                      path = os.path.join(folder, name)
+                      with open(path, 'wb') as handle:
+                          handle.write(data)
+                      # Without Node the check would pass every polyglot: the step
+                      # stops. A parse that takes a minute shows the file as text.
+                      try:
+                          done = subprocess.run(['node', '--check', path], capture_output=True, cwd=folder,
+                                                timeout=60)
+                      except subprocess.TimeoutExpired:
+                          return True
+                      if done.returncode == 0:
+                          return True
+              return False
 
 
           def text_sections(data, limit=262144):
@@ -2680,8 +2698,10 @@ jobs:
           # them do not count. A result line or a block further up may be
           # quoted from the pull request and decides nothing; a marker of a
           # private block there leaves the result no better than unclear.
-          marker = r'<!--\s*PRIVATE-FINDINGS'
-          threads_marker = r'<!--\s*REVIEW-THREADS'
+          # In any case: a block the model writes in small letters is no block
+          # to the parser, and its marker sends the rest private all the same.
+          marker = r'<!--\s*(?i:PRIVATE-FINDINGS)'
+          threads_marker = r'<!--\s*(?i:REVIEW-THREADS)'
           filled = [index for index, line in enumerate(lines) if line.strip()]
           result, private, body, closing_lines = 'missing', [], report, []
           alerts, block, threads_block = [], None, None
@@ -3047,6 +3067,7 @@ jobs:
               return ' '.join((title or 'Befund').split()).casefold()
 
 
+          checked_run = os.environ.get('TRUSTED') == 'true' and os.environ.get('AUTHOR_TYPE') == 'User'
           standing = set()
           if findings:
               done = gh('--method', 'GET', '--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts',
@@ -3055,6 +3076,12 @@ jobs:
               if done.returncode == 0:
                   for alert in (alert for page in json.loads(done.stdout) for alert in page):
                       if alert.get('number') in fixed:
+                          continue
+                      # One from outside never reaches the call that closes
+                      # alerts; a checked finding at its place goes up of its
+                      # own, so that it can close when fixed.
+                      origin = ((alert.get('most_recent_instance') or {}).get('category') or '').rstrip('/')
+                      if origin.endswith('-extern') and checked_run:
                           continue
                       place = (alert.get('most_recent_instance') or {}).get('location') or {}
                       standing.add((place.get('path') or '', place.get('start_line') or 1,
@@ -3493,6 +3520,13 @@ jobs:
                         f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith('
                         f'"<!-- pr-auto-review repo={repository} pr={number} sha={sha} run={produced} -->"))) | .html_url'])
           earlier = posted.stdout.split()[0] if posted.returncode == 0 and posted.stdout.strip() else ''
+          # A rerun of this job only, which cannot tell whether its review
+          # went out: nothing goes out, the job fails, and another rerun tries.
+          if posted.returncode != 0 and produced != f'{os.environ["GITHUB_RUN_ID"]}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}':
+              finish('failure', 'Ob das Review dieses Berichts schon am PR liegt, ließ sich nicht lesen; ein neuer Lauf dieses Jobs versucht es.',
+                     run_url)
+              print(f'Die Reviews des PRs ließen sich nicht lesen: {failure(posted)}')
+              sys.exit(1)
           if earlier:
               print(f'Review dieses Berichts lag schon am PR: {earlier}')
               review_url = earlier
