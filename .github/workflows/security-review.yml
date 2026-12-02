@@ -374,6 +374,11 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # An empty ZIP is its end record alone, ASCII and NUL bytes; the
+              # record at the end says what it is.
+              if (ending in ('.zip', '.jar', '.xlsx', '.docx', '.pptx', '.odt', '.ods') and len(data) >= 22
+                      and data[-22:-18] == b'PK\x05\x06' and int.from_bytes(data[-2:], 'little') == 0):
+                  return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
               if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
@@ -732,6 +737,11 @@ jobs:
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
                   return not parses_as_script(data)
+              # An empty ZIP is its end record alone, ASCII and NUL bytes; the
+              # record at the end says what it is.
+              if (ending in ('.zip', '.jar', '.xlsx', '.docx', '.pptx', '.odt', '.ods') and len(data) >= 22
+                      and data[-22:-18] == b'PK\x05\x06' and int.from_bytes(data[-2:], 'little') == 0):
+                  return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
               if (ending == '.wav' and len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
@@ -1083,6 +1093,11 @@ jobs:
                       and int.from_bytes(data[14:18], 'little') in (12, 40, 52, 56, 64, 108, 124)):
                   return not parses_as_script(data)
               if ending == '.wasm' and data[:8] == b'\x00asm\x01\x00\x00\x00':
+                  return not parses_as_script(data)
+              # An empty ZIP is its end record alone, ASCII and NUL bytes; the
+              # record at the end says what it is.
+              if (ending in ('.zip', '.jar', '.xlsx', '.docx', '.pptx', '.odt', '.ods') and len(data) >= 22
+                      and data[-22:-18] == b'PK\x05\x06' and int.from_bytes(data[-2:], 'little') == 0):
                   return not parses_as_script(data)
               # A WAV of quiet samples reads as UTF-8 too; its RIFF size and its
               # format chunk say what it is.
@@ -2683,8 +2698,11 @@ jobs:
           # What cannot be read counts as used: no second run on a guess.
           used_tools() {
             local count
-            count="$(jq -nR '[inputs | fromjson? | select(.type == "assistant") | .message.content[]?
-              | select(.type == "tool_use")] | length' < "$output" 2> /dev/null)" || return 0
+            # A line that does not parse may have been one: it counts as a call.
+            count="$(jq -nR '[inputs | (fromjson? // {"type": "unparsed"})
+              | select(.type == "unparsed" or (.type == "assistant"
+                and ([.message.content[]? | select(.type == "tool_use")] | length) > 0))] | length' \
+              < "$output" 2> /dev/null)" || return 0
             [ "$count" != "0" ]
           }
           out_of_credit() {
@@ -2994,10 +3012,14 @@ jobs:
                   for entry in known:
                       # A key that is no string would not even hash.
                       if (isinstance(entry, dict) and isinstance(entry.get('key'), str) and entry['key'] in thread_keys
-                              and entry.get('state') in ('fixed', 'open', 'withdrawn')
-                              and entry['key'] not in {item['key'] for item in threads['known']}):
-                          threads['known'].append({'key': entry['key'], 'state': entry['state'],
-                                                   'note': ' '.join(text(entry.get('note'), 1000).split())})
+                              and entry.get('state') in ('fixed', 'open', 'withdrawn')):
+                          earlier = next((item for item in threads['known'] if item['key'] == entry['key']), None)
+                          if earlier is None:
+                              threads['known'].append({'key': entry['key'], 'state': entry['state'],
+                                                       'note': ' '.join(text(entry.get('note'), 1000).split())})
+                          elif earlier['state'] != entry['state']:
+                              # Two states for one thread: it stays open.
+                              earlier['state'] = 'open'
           # Every marker left, further up or in an answer without its end: the
           # public report ends before the first of them, whatever its strings
           # hold. What each holds goes to a private alert of its own, marked
