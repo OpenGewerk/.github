@@ -2443,7 +2443,9 @@ jobs:
               && [ -n "$value" ] && printf '%s' "$value" > "$token_file.next" && mv "$token_file.next" "$token_file"
           }
           fetch_token
-          ( while sleep 240; do fetch_token; done ) &
+          # Under bash -e a failed refresh would end the loop for the rest of
+          # the run; the token stays as it is, and the next round tries again.
+          ( while sleep 240; do fetch_token || true; done ) &
           refresher=$!
 
           cache="$GITHUB_WORKSPACE/pr/.security-review/cache"
@@ -2539,10 +2541,18 @@ jobs:
           # one of the runner when a later run starts from here, the one on
           # the second account above all. Its scripts have names of their own.
           search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
+          # Claude Code runs git itself, outside the sandbox, in a checkout the
+          # agent writes in. A configuration the agent left there (that of a
+          # submodule, which the sandbox does not lock) must start nothing:
+          # the environment overrides fsmonitor and hooks for every git it
+          # starts, submodules included.
           run_review() {
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
               ANTHROPIC_IDENTITY_TOKEN_FILE="$token_file" \
               CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="$scrub" \
+              GIT_CONFIG_COUNT=2 \
+              GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+              GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
               COREPACK_HOME="$cache/corepack" \
               NODE_USE_ENV_PROXY=1 \
               PATH="$search_path" \
@@ -3514,6 +3524,7 @@ jobs:
           done = api(['--paginate', f'repos/{repository}/pulls/{number}/files?per_page=100',
                       '--jq', '.[] | {filename, patch} | tojson'])
           files_unread = done.returncode != 0
+          files_capped = False
           if files_unread:
               print(f'Die Dateien des PRs ließen sich nicht lesen, Threads nur am Bericht: {failure(done)}')
           for row in done.stdout.split('\n') if done.returncode == 0 else []:
@@ -3532,9 +3543,9 @@ jobs:
               files[entry['filename']] = hunks
           # GitHub lists 3000 files at most: a finding in one beyond them would
           # pass for one outside the diff.
-          if len(files) >= 3000:
-              files_unread = True
-              print('Der PR hat mehr Dateien, als GitHub auflistet; Threads in den übrigen fehlen.')
+          files_capped = len(files) >= 3000
+          if files_capped:
+              print('Der PR hat mehr Dateien, als GitHub auflistet; Threads in den übrigen stehen nur im Bericht.')
 
 
           def fence(text):
@@ -3651,6 +3662,10 @@ jobs:
           # posts them, and only them.
           absent = refused + unknown + (outside if files_unread and head_current else 0)
           missing = f' {absent} Kommentare fehlen, ein neuer Lauf dieses Jobs holt sie nach.' if absent else ''
+          # Past the 3000 files GitHub lists, a rerun finds no more: said,
+          # without the promise, and no reason to fail the job.
+          if files_capped and outside and head_current and not files_unread:
+              missing += f' {outside} Befunde liegen in Dateien, die GitHub nicht auflistet; sie stehen nur im Bericht.'
           if private_failed:
               finish('failure', 'Private Befunde ließen sich nicht ablegen, siehe Lauf.' + missing, review_url)
           elif result == 'clean' and not absent:
