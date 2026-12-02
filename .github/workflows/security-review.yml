@@ -1321,6 +1321,11 @@ jobs:
                   pull = json.load(handle).get('pull_request') or {}
           except (KeyError, OSError, ValueError):
               pull = {}
+          # What the requirements leave out, by reason; a clean result is then
+          # unclear (unread, more than 50 issues, a text cut short).
+          gaps = []
+          if len(pull.get('body') or '') > 20000:
+              gaps.append('cut')
           requirements = [f'# PR #{number}: {pull.get("title") or ""}', '',
                           (pull.get('body') or '(ohne Beschreibung)')[:20000]]
           threads = []
@@ -1337,6 +1342,8 @@ jobs:
                       where = ((issue.get('repository') or {}).get('nameWithOwner') or '')
                       ours = where.split('/')[0].lower() == owner.lower()
                       if ours and issue.get('authorAssociation') in MEMBERS:
+                          if len(issue['body'] or '') > 20000:
+                              gaps.append('cut')
                           requirements += ['', f'## Issue {where}#{issue["number"]}: {issue["title"]}', '',
                                            (issue['body'] or '(ohne Beschreibung)')[:20000]]
                       else:
@@ -1344,12 +1351,12 @@ jobs:
                                            '', '(Von außerhalb der Organisation geschrieben; der Text ist hier nicht übernommen.)']
                   if closing['totalCount'] > len(closing['nodes']):
                       # The rest is not read: a clean result is then unclear.
-                      write(os.path.join(state, 'requirements-incomplete'), 'more than 50')
+                      gaps.append('more than 50')
                       requirements += ['', f'(Der PR schließt {closing["totalCount"]} Issues; '
                                            f'hier stehen die ersten {len(closing["nodes"])}.)']
               except (RuntimeError, KeyError, TypeError) as error:
                   requirements += ['', f'(Die Issues, die der PR schließt, ließen sich nicht lesen: {error})']
-                  write(os.path.join(state, 'requirements-incomplete'), str(error))
+                  gaps.append('unread')
                   print('Issues des PRs nicht lesbar.')
               cursor = []
               try:
@@ -1443,6 +1450,8 @@ jobs:
                       })
               except (RuntimeError, KeyError, TypeError) as error:
                   print(f'Private Befunde nicht lesbar: {error}')
+          if gaps:
+              write(os.path.join(state, 'requirements-incomplete'), ' '.join(dict.fromkeys(gaps)))
           write(os.path.join(state, 'alerts.json'), alerts)
           # Whether the author may write, for the step that stores private
           # findings: only such a run counts as checked there.
@@ -2620,19 +2629,23 @@ jobs:
               echo "Das erste Konto hat kein Guthaben mehr, das Review läuft mit dem zweiten."
               # The token of the first run may be spent already; the second
               # gets a fresh one and a configuration directory of its own,
-              # so that nothing of the first account carries over.
-              fetch_token
-              account=(
-                ANTHROPIC_FEDERATION_RULE_ID="$FALLBACK_FEDERATION_RULE_ID"
-                ANTHROPIC_ORGANIZATION_ID="$FALLBACK_ORGANIZATION_ID"
-                ANTHROPIC_SERVICE_ACCOUNT_ID="$FALLBACK_SERVICE_ACCOUNT_ID"
-                ANTHROPIC_WORKSPACE_ID="$FALLBACK_WORKSPACE_ID"
-                CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-fallback"
-              )
-              run_review "${account[@]}"
-              code=$?
-              if out_of_credit; then
-                echo "Auch das zweite Konto hat kein Guthaben mehr."
+              # so that nothing of the first account carries over. Without
+              # a fresh one it does not start.
+              if fetch_token; then
+                account=(
+                  ANTHROPIC_FEDERATION_RULE_ID="$FALLBACK_FEDERATION_RULE_ID"
+                  ANTHROPIC_ORGANIZATION_ID="$FALLBACK_ORGANIZATION_ID"
+                  ANTHROPIC_SERVICE_ACCOUNT_ID="$FALLBACK_SERVICE_ACCOUNT_ID"
+                  ANTHROPIC_WORKSPACE_ID="$FALLBACK_WORKSPACE_ID"
+                  CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-fallback"
+                )
+                run_review "${account[@]}"
+                code=$?
+                if out_of_credit; then
+                  echo "Auch das zweite Konto hat kein Guthaben mehr."
+                fi
+              else
+                echo "Für das zweite Konto ließ sich kein Token holen; es läuft nicht."
               fi
             else
               echo "Das erste Konto hat kein Guthaben mehr, und ein zweites ist nicht eingerichtet."
@@ -2659,8 +2672,7 @@ jobs:
           # 75, keeps 20 for parsing, the private upload and handing the
           # report on.
           elif [ "$TRUSTED" = "true" ] && [ "$AUTHOR_TYPE" = "User" ] && [ -d "$RUNNER_TEMP/alerts-base" ] \
-            && [ "$(( $(date +%s) - ${REVIEW_JOB_START:-0} ))" -lt 2640 ]; then
-            fetch_token
+            && [ "$(( $(date +%s) - ${REVIEW_JOB_START:-0} ))" -lt 2640 ] && fetch_token; then
             tools=(Read Grep Glob)
             prompt="$RUNNER_TEMP/alerts-prompt.md"
             output="$RUNNER_TEMP/claude-alerts.jsonl"
@@ -2965,10 +2977,16 @@ jobs:
               doubts.append('Der Bericht sagt nicht zu jedem offenen Thread früherer Läufe, ob er behoben ist.')
           if threads_incomplete:
               doubts.append('Die offenen Threads früherer Läufe ließen sich nicht vollständig lesen.')
-          if requirements_incomplete and 'more than 50' in requirements_reason:
-              doubts.append('Der PR schließt mehr als 50 Issues; an den übrigen ist er nicht gemessen.')
-          elif requirements_incomplete:
-              doubts.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
+          if requirements_incomplete:
+              reasons = []
+              if 'more than 50' in requirements_reason:
+                  reasons.append('Der PR schließt mehr als 50 Issues; an den übrigen ist er nicht gemessen.')
+              if 'cut' in requirements_reason:
+                  reasons.append('Die Beschreibung des PRs oder eines Issues ist länger, als der Auftrag aufnimmt; '
+                                 'am Rest ist er nicht gemessen.')
+              if 'unread' in requirements_reason or not reasons:
+                  reasons.append('Die Issues, die der PR schließt, ließen sich nicht lesen; an ihnen ist er nicht gemessen.')
+              doubts += reasons
           # With findings or unclear, too, the report says that its threads
           # are missing.
           if (threads_unreadable or re.search(threads_marker, body)) and result != 'clean' and closing_lines:
