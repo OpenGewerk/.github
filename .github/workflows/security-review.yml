@@ -3421,8 +3421,16 @@ jobs:
               done = gh('--method', 'GET', '--paginate', '--slurp', f'repos/{repository}/code-scanning/alerts',
                         '-f', 'tool_name=PR-Security-Review', '-f', 'state=open',
                         '-f', f'ref=refs/heads/{base_ref}', '-F', 'per_page=100', timeout=left())
-              if done.returncode == 0:
-                  for alert in (alert for page in json.loads(done.stdout) for alert in page):
+              try:
+                  pages = json.loads(done.stdout) if done.returncode == 0 else []
+              except ValueError:
+                  pages = []
+                  print('Die offenen Alerts ließen sich nicht lesen; jeder Befund geht hoch.')
+              # Unreadable, every finding goes up, as when the lookup fails: a
+              # second alert is the smaller harm than a report that never goes out.
+              if isinstance(pages, list):
+                  for alert in (alert for page in pages if isinstance(page, list) for alert in page
+                                if isinstance(alert, dict)):
                       if alert.get('number') in fixed:
                           continue
                       # One from outside never reaches the call that closes
@@ -3590,16 +3598,26 @@ jobs:
               data = {'status': 'completed', 'conclusion': conclusion, 'details_url': target,
                       'output': {'title': title, 'summary': f'{title} [Review]({target}), [Lauf]({run_url})'}}
               check = os.environ.get('CHECK_RUN', '')
+              # Without the check of the first job, one of this run's own, marked
+              # as the first job marks it: before each POST the mark is looked
+              # up, so that a POST whose answer got lost, or a check the first
+              # job made without hearing back, is completed instead of doubled.
+              mark = f'{os.environ["GITHUB_RUN_ID"]}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
               # Three tries against the same check: one refused call must not
               # leave it running for good, and none of them posts anything again.
               for attempt in range(3):
                   if attempt:
                       time.sleep(10)
+                  if not check.isdigit():
+                      found = api([f'repos/{repository}/commits/{sha}/check-runs?check_name={os.environ["CHECK_NAME"]}'
+                                   '&filter=all&per_page=100', '--jq',
+                                   f'[.check_runs[] | select(.external_id == "{mark}") | .id][0] // empty'])
+                      check = found.stdout.strip() if found.returncode == 0 else ''
                   if check.isdigit():
                       done = api(['--method', 'PATCH', f'repos/{repository}/check-runs/{check}'], data)
                   else:
                       done = api(['--method', 'POST', f'repos/{repository}/check-runs'],
-                                 {**data, 'name': os.environ['CHECK_NAME'], 'head_sha': sha})
+                                 {**data, 'name': os.environ['CHECK_NAME'], 'head_sha': sha, 'external_id': mark})
                   if done.returncode == 0:
                       break
               if done.returncode != 0:
