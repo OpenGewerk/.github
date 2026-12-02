@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Repository auschecken
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Textdateien auf UTF-8 ohne BOM und LF prüfen
         run: |
@@ -61,12 +61,46 @@ jobs:
           print("Alle Textdateien sind UTF-8 ohne BOM und benutzen LF.")
           PYTHON
 
+  review-copies:
+    name: Kopien im Security-Review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The steps for the diff, the pin and the submodules each carry the same
+      # block that tells binary formats from text, and the last two the same
+      # reader of a diff; a change to one copy alone would go unnoticed.
+      - name: Gleiche Kopien prüfen
+        run: |
+          python3 - <<'PYTHON'
+          import pathlib
+          import re
+          import sys
+
+          text = pathlib.Path('.github/workflows/security-review.yml').read_text(encoding='utf-8')
+          formats = re.findall(r" +# The binary formats a file may be named for.*?return b'\\n'\.join\(found\), False\n",
+                               text, re.S)
+          readers = re.findall(r" +def readable\(.*?return combined\.decode\('utf-8', 'backslashreplace'\), nul\n",
+                               text, re.S)
+          problems = []
+          if len(formats) != 3 or len(set(formats)) != 1:
+              problems.append(f'Der Block der Binärformate steht {len(formats)}-mal da, erwartet sind drei gleiche Kopien.')
+          if len(readers) != 2 or len(set(readers)) != 1:
+              problems.append(f'readable() steht {len(readers)}-mal da, erwartet sind zwei gleiche Kopien.')
+          for line in problems:
+              print(line)
+          if problems:
+              sys.exit(1)
+          print('Die Kopien im Security-Review sind gleich.')
+          PYTHON
+
   typography:
     name: Schreibweise
     runs-on: ubuntu-latest
     steps:
       - name: Repository auschecken
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Auf Gedankenstriche prüfen
         run: |
