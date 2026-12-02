@@ -1705,7 +1705,8 @@ jobs:
               --config p/sql-injection --config p/xss --config p/github-actions --config p/dockerfile \
               --config p/docker-compose --metrics off --disable-version-check --disable-nosem \
               --json --quiet --timeout 30 --max-target-bytes 1000000 . \
-            > "$triage/semgrep.json" 2> "$triage/semgrep.log" || echo "semgrep endete mit Exit $?."
+            > "$triage/semgrep.json" 2> "$triage/semgrep.log" && echo 0 > "$triage/semgrep.exit" \
+            || echo "semgrep endete mit Exit $?."
           MSYS_NO_PATHCONV=1 docker run --rm --network none -v "$triage/src:/src:ro" "$gitleaks_image" \
             dir /src --no-banner --no-color --redact --ignore-gitleaks-allow --exit-code 0 \
               --report-format json --report-path - \
@@ -1749,7 +1750,11 @@ jobs:
               lines.append('Kein Ergebnis; semgrep lief nicht durch.')
           else:
               results = semgrep.get('results') or []
-              lines.append(f'{len(results)} Treffer' + (f', die ersten {LIMIT}:' if len(results) > LIMIT else ':' if results else '.'))
+              # A run that ended with an error may leave a valid answer with
+              # fewer hits than there are.
+              partial = '' if os.path.exists(os.path.join(triage, 'semgrep.exit')) else ', unvollständig: semgrep endete mit Fehler'
+              lines.append(f'{len(results)} Treffer{partial}'
+                           + (f', die ersten {LIMIT}:' if len(results) > LIMIT else ':' if results else '.'))
               for hit in results[:LIMIT]:
                   extra = hit.get('extra') or {}
                   lines.append(f'- `{one_line(hit.get("path"))}:{(hit.get("start") or {}).get("line")}` {hit.get("check_id")}'
@@ -2349,7 +2354,9 @@ jobs:
         run: |
           token_file="$RUNNER_TEMP/anthropic-identity-token"
           fetch_token() {
-            curl -sS --fail -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            # Thirty seconds at most: a hanging request must not eat the time
+            # of the review, nor of the call for the alerts after it.
+            curl -sS --fail --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" \
               | jq -r .value > "$token_file.next" && mv "$token_file.next" "$token_file"
           }
