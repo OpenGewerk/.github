@@ -472,8 +472,9 @@ jobs:
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
                   # Each line behind "| ", so that no line of a file passes for
-                  # the heading of another one.
-                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
+                  # the heading of another one: after every break a reader may
+                  # take for one, CR and the two of Unicode included.
+                  run = ('| ' + re.sub('(\r\n|[\n\r\x0b\x0c\u2028\u2029])', r'\1| ', match.group())).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -854,8 +855,9 @@ jobs:
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
                   # Each line behind "| ", so that no line of a file passes for
-                  # the heading of another one.
-                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
+                  # the heading of another one: after every break a reader may
+                  # take for one, CR and the two of Unicode included.
+                  run = ('| ' + re.sub('(\r\n|[\n\r\x0b\x0c\u2028\u2029])', r'\1| ', match.group())).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -1227,8 +1229,9 @@ jobs:
               text = data.decode('utf-8', 'surrogateescape')
               for match in re.finditer('[^\x00-\x08\x0e-\x1f\x7f-\x9f\udc80-\udcff]{8,}', text):
                   # Each line behind "| ", so that no line of a file passes for
-                  # the heading of another one.
-                  run = ('| ' + match.group().replace('\n', '\n| ')).encode('utf-8')
+                  # the heading of another one: after every break a reader may
+                  # take for one, CR and the two of Unicode included.
+                  run = ('| ' + re.sub('(\r\n|[\n\r\x0b\x0c\u2028\u2029])', r'\1| ', match.group())).encode('utf-8')
                   if size + len(run) > limit:
                       found.append(run[:max(limit - size, 0)].decode('utf-8', 'ignore').encode('utf-8'))
                       return b'\n'.join(found), True
@@ -1630,6 +1633,14 @@ jobs:
               write(os.path.join(copy, '.security-review', 'private-alerts.json'),
                     [{**{key: alert[key] for key in ('number', 'title', 'file', 'line')}, 'text': alert['text'][:8000]}
                      for alert in alerts])
+              # No right on them, not even for the owner, while the agent of the
+              # public report runs: it runs as this user and must read no word
+              # of a private finding, by no way of reading. The sandbox cannot
+              # give a right back, the runner's temp directory being read-only
+              # to it, and the step of the review gives them back once its agent
+              # has ended.
+              os.chmod(copy, 0)
+          os.chmod(os.path.join(state, 'alerts.json'), 0)
           print(f'Anforderungen festgehalten, offene Threads: {len(threads)}.')
           PYTHON
 
@@ -2702,10 +2713,11 @@ jobs:
           run_settings="$settings"
           limit=()
           account=()
-          # Last on the path: the agent may write into this folder, and a
-          # program named there (node, claude, timeout) must not shadow the
-          # one of the runner when a later run starts from here, the one on
-          # the second account above all. Its scripts have names of their own.
+          # Last on the path: the folder lies in the checkout of the pull
+          # request, which may bring files of its own there, and a program
+          # named there (node, claude, timeout) must not shadow the one of the
+          # runner, on the second account above all. The agent itself cannot
+          # write there (deny_write above). Its scripts have names of their own.
           search_path="$PATH:$GITHUB_WORKSPACE/pr/.security-review/bin"
           # Claude Code runs git itself, outside the sandbox, in a checkout the
           # agent writes in. Two layers keep a configuration the agent leaves
@@ -2804,6 +2816,10 @@ jobs:
               echo "Das erste Konto hat kein Guthaben mehr, und ein zweites ist nicht eingerichtet."
             fi
           fi
+          # The agent of the public report has ended: the private findings are
+          # readable again, for the call below and the steps after.
+          chmod 700 "$RUNNER_TEMP/alerts-base" 2> /dev/null
+          chmod 600 "$RUNNER_TEMP/review-state/alerts.json" 2> /dev/null
           # The job that publishes makes the check neutral then, not failed:
           # nothing was reviewed, and nothing was found wanting either. The
           # agent cannot write here.
@@ -2903,6 +2919,14 @@ jobs:
                       return json.load(handle)
               except (OSError, ValueError):
                   return default
+
+
+          # The step of the review gives the alerts their rights back after its
+          # agent; here once more, in case it ended before that.
+          try:
+              os.chmod(os.path.join(temp, 'review-state', 'alerts.json'), 0o600)
+          except OSError:
+              pass
 
 
           def number(value):
