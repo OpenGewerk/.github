@@ -288,7 +288,7 @@ jobs:
       # Node the review installs its tools with, not the one of the image,
       # which may not know syntax a newer one runs. It reads nothing in pr.
       - name: Node einrichten
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
