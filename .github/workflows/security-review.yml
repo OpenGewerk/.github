@@ -2731,8 +2731,15 @@ jobs:
             # user cannot create, and the agent neither.
             node_folders=("$(dirname "$RUNNER_TEMP")/node_modules" "$HOME/node_modules" "$HOME/.node_modules" "$HOME/.node_libraries")
             mkdir -p "${node_folders[@]}"
+            # And ~/.config, where git looks for its global configuration
+            # beside ~/.gitconfig (git/config under XDG_CONFIG_HOME, which is
+            # ~/.config when unset). The sandbox guards ~/.gitconfig, not this
+            # one, and Claude Code runs git outside the sandbox: a filter or a
+            # pager named there would run with the rights of the job.
+            mkdir -p "$HOME/.config"
             for path in "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")/_actions" "$(dirname "$RUNNER_TEMP")/_tool" \
-              "${RUNNER_TOOL_CACHE:-}" "$GITHUB_WORKSPACE/pr/.security-review/bin" "${node_folders[@]}"; do
+              "${RUNNER_TOOL_CACHE:-}" "$GITHUB_WORKSPACE/pr/.security-review/bin" "${node_folders[@]}" \
+              "$HOME/.config"; do
               if [ -n "$path" ] && [ -e "$path" ]; then
                 deny_write+=("$path")
               fi
