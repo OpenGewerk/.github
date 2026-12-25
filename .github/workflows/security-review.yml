@@ -2662,8 +2662,9 @@ jobs:
       # denies reading the token file and denies writing where a later step
       # would pick something up: the files behind GITHUB_ENV and GITHUB_PATH
       # in the runner's temp directory, the code of the actions and the tool
-      # cache. Writing is limited to the checkout and a temp directory of the
-      # sandbox anyway; these are named so that it stays so. The registry is
+      # cache. Beside the checkout and a temp directory of its own the sandbox
+      # lets the agent write in parts of the home of the runner; the step says
+      # what keeps the programs outside it from reading that. The registry is
       # reached through the proxy of the sandbox alone, and Corepack does not
       # read the proxy variables by itself: NODE_USE_ENV_PROXY makes Node do
       # it, and means nothing outside the sandbox, where none is set.
@@ -2978,10 +2979,14 @@ jobs:
             cache="$RUNNER_TEMP/alerts-cache"
             config_dir="$RUNNER_TEMP/claude-alerts"
             # An empty repository of its own, so that git stops there even where
-            # Claude Code would not pass the ceiling on; no template, no hooks,
-            # and none of the configuration in the home of the runner.
-            HOME="$tool_home" GIT_CONFIG_NOSYSTEM=1 git init -q --template= "$RUNNER_TEMP/alerts-base"
-            (cd "$RUNNER_TEMP/alerts-base" && scrub=0 && run_review "${account[@]}")
+            # Claude Code would not pass the ceiling on; no template and no
+            # hooks. No configuration either: /dev/null stands in for both
+            # global files, ~/.gitconfig and the one under XDG_CONFIG_HOME,
+            # which another HOME alone would leave in place. Without the
+            # repository the call does not start, and the alerts stay open.
+            GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+              git init -q --template= "$RUNNER_TEMP/alerts-base" \
+              && (cd "$RUNNER_TEMP/alerts-base" && scrub=0 && run_review "${account[@]}")
             echo "Die Prüfung der privaten Befunde endete mit Exit $?."
           fi
           set -e
@@ -3501,14 +3506,18 @@ jobs:
           # Fixed at the base only where the copy of the base holds the file as
           # a regular file: one it lacks (in a submodule, which the copy leaves
           # out, or deleted) was never looked at, and the word of the model
-          # alone would close it. Such an alert is closed by hand.
+          # alone would close it. Such an alert is closed by hand. The folder of
+          # the facts and the empty repository lie in the copy without being
+          # part of the base.
           base_copy = os.path.realpath(os.path.join(temp, 'alerts-base'))
           files = {alert['number']: alert.get('file') or '' for alert in known if isinstance(alert, dict)}
 
 
           def in_base(path):
               target = os.path.realpath(os.path.join(base_copy, path))
-              return bool(path) and target.startswith(base_copy + os.sep) and os.path.isfile(target)
+              top = os.path.relpath(target, base_copy).split(os.sep, 1)[0]
+              return (bool(path) and target.startswith(base_copy + os.sep) and os.path.isfile(target)
+                      and top not in ('.git', '.security-review'))
 
 
           fixed = {entry['number'] for entry in checked if entry.get('state') == 'fixed' and entry.get('fixed_by') == 'base'
