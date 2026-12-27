@@ -2,7 +2,7 @@
 
 Schön, dass du hier bist. Diese Regeln gelten für alle Repositories der Organisation `opengewerk`.
 
-Die Handwerkersoftware läuft und steht vor dem ersten Pilotbetrieb: Kunden, Objekte und Aufträge, Angebot bis Rechnung mit E-Rechnung, der Regiebericht mit Unterschrift und die Zeiterfassung auf der Baustelle, auch ohne Netz. Der Kanzlei-Hub ist noch ein Konzept mit einer API-Spezifikation. Fachliche Rückmeldung aus dem Betriebsalltag ist deshalb weiter mehr wert als jeder Pull Request: Was fehlt in der Belegkette? Welche Frist überwacht heute niemand? Welche Prüfung im Elektrohandwerk läuft noch auf Papier, weil keine Software sie abbildet?
+Die Handwerkersoftware läuft: Kunden, Objekte und Aufträge, Angebot bis Rechnung mit E-Rechnung, der Regiebericht mit Unterschrift und die Zeiterfassung auf der Baustelle, auch ohne Netz. Der Kanzlei-Hub ist noch ein Konzept mit einer API-Spezifikation. Fachliche Rückmeldung aus dem Betriebsalltag ist deshalb weiter mehr wert als jeder Pull Request: Was fehlt in der Belegkette? Welche Frist überwacht heute niemand? Welche Prüfung im Elektrohandwerk läuft noch auf Papier, weil keine Software sie abbildet?
 
 ## Wo was hingehört
 
@@ -54,6 +54,18 @@ Das gilt für jede Datei in jedem Repository der Organisation, und die CI prüft
 - Keine Platzhalter wie TODO, TBD oder Beispieltext in committeten Dateien. Was noch nicht existiert, wird in einem Satz beschrieben.
 - Im Hauptrepository ist die Formatierung Teil der Prüfung: vor dem Commit `pnpm run format`, sonst wird der Job "Typprüfung, Lint und Tests" rot. Markdown, Workflows und Migrationen nimmt `.prettierignore` aus.
 
+## Code-Stil
+
+- Geschrieben wird TypeScript im Modus `strict`. Es gelten die empfohlenen Regeln von [ESLint](https://eslint.org/docs/latest/rules/) und [typescript-eslint](https://typescript-eslint.io/rules/), dazu die eigenen des Projekts in [`eslint.shared.js`](https://github.com/OpenGewerk/opengewerk/blob/main/eslint.shared.js), jede mit ihrem Grund daneben.
+- Für die Formatierung ist Prettier zuständig, eingestellt in `.prettierrc.json`.
+- Die CI prüft beides bei jedem Pull Request in den Repositories der Anwendungen. Ein Verstoß macht sie rot.
+
+## Tests
+
+Jede neue Funktion und jede Korrektur eines Fehlers bringt Tests für die automatische Testreihe mit, im selben Pull Request. Der Test zu einer Korrektur schlägt ohne sie fehl. Was kein Test prüfen kann, etwa eine Formulierung oder eine Farbe, probierst du aus und schreibst in den Pull Request, wie.
+
+Wie die Tests laufen, steht in der Entwicklungsanleitung des Repositories, für die Handwerkersoftware unter [Entwicklung](https://github.com/OpenGewerk/opengewerk/blob/main/docs/entwicklung.md). Liest eine Änderung fremde Daten, spricht sie mit einem weiteren Server oder braucht sie mehr Rechte, gehört sie auch in das [Sicherheitsmodell](https://github.com/OpenGewerk/opengewerk/blob/main/docs/sicherheit.md).
+
 ## Commits
 
 - Eine Commit-Nachricht sagt auf Deutsch, was sich ändert, in der Gegenwartsform: `Scope-Tabelle um Zuordnung zu Endpunkten ergänzt`.
@@ -89,12 +101,12 @@ Die Konzepte unter `docs/konzept/` sind die verbindliche Quelle für den Funktio
 
 ## Formulare und Grenzwerte für ein Gewerk
 
-Prüfprotokolle und andere Formulare sind Dateien, kein Code. Sie liegen im Paket ihres Gewerks unter `packages/gewerke/<gewerk>/` im Repository [`opengewerk`](https://github.com/OpenGewerk/opengewerk): die Definition als JSON unter `formulare/`, die Grenzwerte als Regeln mit Fundstelle unter `regeln/`, beide im `manifest.json` des Pakets eingetragen. Das erste Paket ist Elektro und PV mit dem Prüfprotokoll nach DIN VDE 0100-600. Wie eine Definition aufgebaut ist, zeigt dessen Datei, und die Feldarten beschreibt das Kapitel zur Formular-Engine in der [README](https://github.com/OpenGewerk/opengewerk/blob/main/README.md).
+Prüfprotokolle und andere Formulare sind Dateien, kein Code. Sie liegen im Paket ihres Gewerks unter `packages/gewerke/<gewerk>/` im Repository [`opengewerk`](https://github.com/OpenGewerk/opengewerk): die Definition als JSON unter `formulare/`, die Grenzwerte als Regeln mit Fundstelle unter `regeln/`, beide im `manifest.json` des Pakets eingetragen. Das erste Paket ist Elektro und PV mit dem Prüfprotokoll nach DIN VDE 0100-600. Wie eine Definition aufgebaut ist, zeigt dessen Datei, und die Feldarten beschreibt das Kapitel zur Formular-Engine in der [Entwicklung](https://github.com/OpenGewerk/opengewerk/blob/main/docs/entwicklung.md).
 
 - Eine gemergte Definition wird nicht mehr geändert. Wer sie verbessert, legt eine neue Datei mit der nächsten Fassung an (`<schlüssel>.v2.json`), denn ein ausgefülltes Formular wird mit der Fassung gelesen, in der es entstanden ist.
 - Ein Grenzwert steht nie im Formular, sondern als Regel mit Gültigkeitsbeginn und Fundstelle, also Norm, Ausgabe und Abschnitt. Ein Wert ohne Fundstelle wird nicht übernommen.
 - Die Tests des Pakets prüfen, was ohne Code schiefgehen kann: ein Schlüssel zweimal, eine Auswahl ohne Möglichkeiten, eine Einheit oder Regel, die es nicht gibt. `pnpm run test` im Paket genügt.
-- Grenzwerte brauchen eine fachkundige Abnahme. Wer beruflich prüft, ist dafür besonders willkommen; die offenen Fragen stehen in [#31](https://github.com/OpenGewerk/opengewerk/issues/31).
+- Grenzwerte brauchen eine fachkundige Abnahme. Wer beruflich prüft, ist dafür besonders willkommen; jede fachliche Frage bekommt ein eigenes Issue.
 
 ## Architekturentscheidungen
 
@@ -106,4 +118,4 @@ Mit einem Pull Request stellst du deinen Beitrag unter die Lizenz des jeweiligen
 
 ## Umgang miteinander
 
-Es gilt der [Verhaltenskodex](CODE_OF_CONDUCT.md) der Organisation.
+Es gilt der [Verhaltenskodex](CODE_OF_CONDUCT.md) der Organisation. Wer was entscheidet, steht in der [GOVERNANCE.md](GOVERNANCE.md).

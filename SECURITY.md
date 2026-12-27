@@ -22,11 +22,11 @@ Auf diesem Weg sind Meldung und Diskussion privat, bis eine Behebung vorliegt. E
 
 **Die Anwendung, `opengewerk`,** erscheint in Releases mit einer Fassungsnummer (`v0.x.y`). Eine Sicherheitskorrektur bekommt nur die jeweils neueste Fassung. Das genügt, weil ein Update jede Fassung überspringen darf: die Migrationen ziehen jeden älteren Stand hoch, wer also noch auf einer alten Fassung steht, geht mit der Korrektur direkt auf die neueste. Die Regel gilt für die Reihe 0.x und wird mit 1.0 neu entschieden.
 
-Die Korrektur geht sofort nach der Behebung als neues Release von `main` hinaus, einen eigenen Zweig je Fassung gibt es nicht. Ihre Nummer folgt dem Inhalt: eine Patch-Fassung, wenn seit dem letzten Release nur Korrekturen dazugekommen sind, sonst eine neue Nebenversion, die dann auch neue Funktionen mitbringt. Eine Installation aus dem Quelltext bekommt die Behebung schon vorher, sobald sie auf `main` steht. Bis zum ersten Release gilt nur dieser zweite Weg.
+Die Korrektur geht sofort nach der Behebung als neues Release von `main` hinaus, einen eigenen Zweig je Fassung gibt es nicht. Ihre Nummer folgt dem Inhalt: eine Patch-Fassung, wenn seit dem letzten Release nur Korrekturen dazugekommen sind, sonst eine neue Nebenversion, die dann auch neue Funktionen mitbringt. Eine Installation aus dem Quelltext bekommt die Behebung schon vorher, sobald sie auf `main` steht.
 
 **Die Spezifikation, `opengewerk-api-spec`,** unterstützt ihre neueste Fassung. Eine Lücke im Sicherheitsmodell wird mit einer neuen Fassung des Vertrags behoben; bricht die Behebung bestehende Implementierungen, ist es eine neue Hauptversion, wie bei jedem Bruch des Vertrags.
 
-**OpenGewerk Haustechnik, `opengewerk-haustechnik`,** steht am Anfang ihres Baus und hat noch keine Releases. Unterstützt wird der Stand auf `main`. Sobald ihre erste Fassung erscheint, gilt für sie dieselbe Regel wie für die Handwerkersoftware.
+**OpenGewerk Haustechnik, `opengewerk-haustechnik`,** erscheint in eigenen Releases. Für sie gilt dieselbe Regel wie für die Handwerkersoftware.
 
 **Das gemeinsame Fundament.** Mandantentrennung, Anmeldung, Rechte, Abgleich und Audit-Log liegen im Repository `opengewerk` in eigenen Paketen, und die Haustechnik bindet einen festen Stand davon ein ([ADR 0010](https://github.com/OpenGewerk/opengewerk/blob/main/docs/adr/0010-fundament-als-pakete.md)). Eine Sicherheitskorrektur dort erscheint als Fassung der Handwerkersoftware. Jede Anwendung, die das Fundament einbindet, hebt danach ihren Stand an und veröffentlicht ihrerseits, und das Advisory nennt alle betroffenen Anwendungen. Für jede von ihnen gilt die Korrektur erst als ausgeliefert, wenn ihre eigene Fassung sie enthält.
 
@@ -34,17 +34,17 @@ Die Korrektur geht sofort nach der Behebung als neues Release von `main` hinaus,
 
 ## Was danach passiert
 
-Das Projekt wird in der Freizeit entwickelt. Die Anwendung läuft und steht vor dem ersten Pilotbetrieb, die Haustechnik steht am Anfang ihres Baus, der Kanzlei-Hub ist noch ein Konzept. Es gibt keine zugesicherte Reaktionszeit. Realistisch ist eine erste Rückmeldung innerhalb von zwei Wochen. Bleibt eine Antwort länger aus, ist eine freundliche Erinnerung im selben Advisory willkommen.
+Das Projekt wird in der Freizeit entwickelt. Es gibt keine zugesicherte Reaktionszeit. Realistisch ist eine erste Rückmeldung innerhalb von zwei Wochen. Bleibt eine Antwort länger aus, ist eine freundliche Erinnerung im selben Advisory willkommen.
 
 Ist die Lücke bestätigt und behoben, wird das Advisory veröffentlicht. Es nennt die betroffenen Fassungen und die Fassung, die die Korrektur enthält; ein Advisory aus der Zeit vor dem ersten Release nennt statt einer Fassung den Commit auf `main`, mit dem die Lücke behoben wurde. Wer meldet, wird dort genannt, wenn gewünscht.
 
 ## Wie Betreiber davon erfahren
 
-An drei Stellen: im veröffentlichten Advisory, auf der Release-Seite der Fassung mit der Korrektur, die mit einem Hinweis darauf beginnt, und im Kanal `#ankündigungen` des [Discord-Servers](https://discord.gg/NRrEvbQdxz). Wer eine Instanz betreibt, abonniert am besten die Releases von [opengewerk](https://github.com/OpenGewerk/opengewerk) auf GitHub (Watch, Custom, Releases). Dann kommt jede neue Fassung als Benachrichtigung, eine Korrektur eingeschlossen.
+An drei Stellen: im veröffentlichten Advisory, auf der Release-Seite der Fassung mit der Korrektur, die mit einem Hinweis darauf beginnt, und im Kanal `#ankündigungen` des [Discord-Servers](https://discord.gg/NRrEvbQdxz). Wer eine Instanz betreibt, abonniert am besten auf GitHub die Releases der eigenen Anwendung (Watch, Custom, Releases), also von [opengewerk](https://github.com/OpenGewerk/opengewerk) oder [opengewerk-haustechnik](https://github.com/OpenGewerk/opengewerk-haustechnik). Dann kommt jede neue Fassung als Benachrichtigung, eine Korrektur eingeschlossen.
 
 ## Was in den Geltungsbereich fällt
 
-Die Handwerkersoftware in `opengewerk` ist lauffähig, mit Anmeldung, Mandantentrennung, Offline-Abgleich, Belegen und E-Mail-Versand. Dort interessieren vor allem:
+Die Handwerkersoftware und OpenGewerk Haustechnik laufen beide. Dort interessieren vor allem:
 
 - Anmeldung und Sitzungen, der zweite Faktor, Einladungslinks und die Ersteinrichtung einer leeren Instanz
 - die Mandantentrennung: ein Betrieb, der Daten eines anderen lesen oder ändern kann, über die API, den Abgleich oder an der Row-Level Security der Datenbank vorbei
