@@ -30,7 +30,7 @@ Deshalb wird es keine kommerzielle Fassung und keine bezahlten Erweiterungen geb
 
 ## Stand
 
-Von der Handwerkersoftware sind das Fundament und Phase 1 gebaut, das MVP für den Pilotbetrieb. Die neueste Fassung ist [OpenGewerk 0.12.0](https://github.com/OpenGewerk/opengewerk/releases) vom 28.12.2026. Installiert wird sie über Docker Compose auf eigener Hardware, auf x86_64 wie auf ARM64. Jedes Release bringt signierte Abbilder mit, eingerichtet wird im Browser, und jede Nacht sichert sich die Installation selbst.
+Von der Handwerkersoftware sind das Fundament und Phase 1 gebaut, das MVP für den Pilotbetrieb. Die neueste Fassung ist [OpenGewerk 0.12.0](https://github.com/OpenGewerk/opengewerk/releases) vom 30.12.2026. Installiert wird sie über Docker Compose auf eigener Hardware, auf x86_64 wie auf ARM64. Jedes Release bringt signierte Abbilder mit, eingerichtet wird im Browser, und jede Nacht sichert sich die Installation selbst.
 
 Ein Betrieb führt damit Kunden, Objekte, Anlagen und Aufträge und schreibt Angebote, Rechnungen und E-Rechnungen (XRechnung, ZUGFeRD). Auf der Baustelle entstehen Regiebericht und Zeiterfassung, auch ohne Netz, und für Elektro das Stromkreisverzeichnis und das Prüfprotokoll nach DIN VDE 0100-600.
 
