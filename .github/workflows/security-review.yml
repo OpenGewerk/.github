@@ -3,9 +3,14 @@ name: Security-Review
 # The review of a pull request, on security and, since 08.11.2026, on
 # correctness (what the code promises against what it does), for every
 # repository of the organisation, called from
-# .github/workflows/security-review.yml in each repository on both
-# pull_request and pull_request_target. It replaces the
-# reviewer that ran on a maintainer's machine until 10.10.2026.
+# .github/workflows/security-review.yml in each repository on pull_request.
+# It replaces the reviewer that ran on a maintainer's machine until
+# 10.10.2026. Until 01.01.2027 the repositories called it on
+# pull_request_target as well. GitHub blocks that trigger in public
+# repositories, and the organisation leaves it that way: a pull request from
+# outside or of Dependabot gets no review here and is reviewed locally before
+# it is merged. The mode for them is still below and runs only for a caller
+# that has the trigger.
 #
 # Each caller pins a commit of this file, so a change here reaches a
 # repository only with a pull request there. The prompt is part of this file
@@ -44,7 +49,7 @@ name: Security-Review
 #   The organisation variable SECURITY_REVIEW_DATABASE, set to "aus",
 #   switches that off for every repository without a pull request.
 # - Anything else (a fork, an author outside the organisation, any other bot,
-#   Dependabot among them) is reviewed by reading alone on
+#   Dependabot among them) is reviewed by reading alone, and only on
 #   pull_request_target, whose definition comes from main: no shell, nothing
 #   of the pull request is installed or run. Such a job runs in the
 #   environment security-review-extern, which each
@@ -88,10 +93,9 @@ name: Security-Review
 # publishes alone, which closes the threads of earlier runs: GitHub lets only
 # who may write to the repository resolve a conversation. That job runs
 # nothing of the pull request or of the agent; the review reads with
-# contents: read. It triggers on pull_request and on
-# pull_request_target, both with the types opened, synchronize, reopened and
-# ready_for_review: a draft is skipped, and without the last type one marked
-# ready would get no review until its next push.
+# contents: read. It triggers on pull_request with the types opened,
+# synchronize, reopened and ready_for_review: a draft is skipped, and without
+# the last type one marked ready would get no review until its next push.
 #
 # Claude Code signs in through workload identity federation: the job's GitHub
 # OIDC token is exchanged for a short-lived Anthropic token, and no key is
@@ -185,8 +189,10 @@ jobs:
           fi
           echo "trusted=$trusted" >> "$GITHUB_OUTPUT"
           echo "handles=$handles" >> "$GITHUB_OUTPUT"
-          if [ "$handles" = "false" ]; then
-            echo "Diesen PR prüft der Lauf des anderen Auslösers."
+          if [ "$handles" = "false" ] && [ "$trusted" = "true" ]; then
+            echo "Kein Review in diesem Lauf: Diesen PR prüft der Lauf über pull_request."
+          elif [ "$handles" = "false" ]; then
+            echo "Kein Review in diesem Lauf: Ein PR von außen oder von einem Bot wird vor dem Merge lokal geprüft."
           elif [ "$trusted" = "true" ] && [ "$AUTHOR_TYPE" = "Bot" ]; then
             echo "Review mit Shell in der Sandbox: PR aus dem Repository, Autor $AUTHOR_LOGIN."
           elif [ "$trusted" = "true" ]; then
